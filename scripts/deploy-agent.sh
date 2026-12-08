@@ -4,7 +4,7 @@
 # Usage:
 #   ./scripts/deploy-agent.sh \
 #     --host 192.168.1.50 \
-#     --bin dist/agent/xiaomusic-speaker-agent-armv7-unknown-linux-musleabihf \
+#     --bin dist/agent/xiaoagent-speaker-armv7-unknown-linux-musleabihf \
 #     --server-url ws://192.168.1.100:3000/agent/ws \
 #     --public-base-url http://192.168.1.100:3000 \
 #     --token <device-token> \
@@ -63,13 +63,13 @@ echo "$REMOTE_INFO"
 echo "==> 2. Stopping legacy open-xiaoai/client (if running) and old agent..."
 run_ssh '
   kill $(ps | grep "open-xiaoai/client" | grep -v grep | awk "{print \$1}") 2>/dev/null || true
-  kill $(ps | grep "xiaomusic-listen/agent" | grep -v grep | awk "{print \$1}") 2>/dev/null || true
-  kill $(ps | grep "xiaomusic-supervise" | grep -v grep | awk "{print \$1}") 2>/dev/null || true
-  mkdir -p /data/xiaomusic-listen
+  kill $(ps | grep "xiaoagent/agent" | grep -v grep | awk "{print \$1}") 2>/dev/null || true
+  kill $(ps | grep "xiaoagent-supervise" | grep -v grep | awk "{print \$1}") 2>/dev/null || true
+  mkdir -p /data/xiaoagent
 '
 
 echo "==> 3. Uploading static agent binary & config.json (chmod 0600)..."
-scp $SSH_OPTS "$BIN" "root@$HOST:/data/xiaomusic-listen/agent.new"
+scp $SSH_OPTS "$BIN" "root@$HOST:/data/xiaoagent/agent.new"
 
 TMP_CFG=$(mktemp)
 trap 'rm -f "$TMP_CFG"' EXIT
@@ -80,26 +80,26 @@ cat > "$TMP_CFG" <<EOF
   "public_base_url": "$PUBLIC_BASE_URL",
   "allow_restart_aivs": $ALLOW_RESTART,
   "instruction_log_path": "/tmp/mico_aivs_lab/instruction.log",
-  "log_file": "/tmp/xiaomusic-listen.log"
+  "log_file": "/tmp/xiaoagent.log"
 }
 EOF
-scp $SSH_OPTS "$TMP_CFG" "root@$HOST:/data/xiaomusic-listen/config.json"
+scp $SSH_OPTS "$TMP_CFG" "root@$HOST:/data/xiaoagent/config.json"
 
 echo "==> 4. Installing supervise /data/init.sh (waits on wlan0 IPv4, logs to /tmp, cleans open-xiaoai)..."
 run_ssh '
-  mv /data/xiaomusic-listen/agent.new /data/xiaomusic-listen/agent
-  chmod 755 /data/xiaomusic-listen/agent
-  chmod 600 /data/xiaomusic-listen/config.json
+  mv /data/xiaoagent/agent.new /data/xiaoagent/agent
+  chmod 755 /data/xiaoagent/agent
+  chmod 600 /data/xiaoagent/config.json
 
   # Backup old /data/init.sh once if not already ours
-  if [ -f /data/init.sh ] && ! grep -q "xiaomusic-listen" /data/init.sh; then
+  if [ -f /data/init.sh ] && ! grep -q "xiaoagent" /data/init.sh; then
     cp /data/init.sh /data/init.sh.bak.open-xiaoai
   fi
 
-  cat > /data/xiaomusic-listen/supervise.sh << "SUPER"
+  cat > /data/xiaoagent/supervise.sh << "SUPER"
 #!/bin/sh
-# xiaomusic-supervise
-LOG="/tmp/xiaomusic-listen.log"
+# xiaoagent-supervise
+LOG="/tmp/xiaoagent.log"
 
 # Wait up to 60s for wlan0 IPv4 (no external baidu.com ping!)
 i=0
@@ -112,24 +112,24 @@ while [ $i -lt 60 ]; do
 done
 
 while true; do
-  /data/xiaomusic-listen/agent /data/xiaomusic-listen/config.json >> "$LOG" 2>&1
+  /data/xiaoagent/agent /data/xiaoagent/config.json >> "$LOG" 2>&1
   sleep 3
 done
 SUPER
-  chmod 755 /data/xiaomusic-listen/supervise.sh
+  chmod 755 /data/xiaoagent/supervise.sh
 
   cat > /data/init.sh << "INIT"
 #!/bin/sh
-# Managed by xiaomusic-listen (legacy open-xiaoai/client disabled)
-/data/xiaomusic-listen/supervise.sh >/dev/null 2>&1 &
+# Managed by xiaoagent (legacy open-xiaoai/client disabled)
+/data/xiaoagent/supervise.sh >/dev/null 2>&1 &
 INIT
   chmod 755 /data/init.sh
 
   # Start supervise daemon in background
-  nohup /data/xiaomusic-listen/supervise.sh >/dev/null 2>&1 &
+  nohup /data/xiaoagent/supervise.sh >/dev/null 2>&1 &
   sleep 2
-  ps | grep xiaomusic-listen | grep -v grep
-  tail -n 10 /tmp/xiaomusic-listen.log 2>/dev/null || true
+  ps | grep xiaoagent | grep -v grep
+  tail -n 10 /tmp/xiaoagent.log 2>/dev/null || true
 '
 
 # Optional SSH hardening: ALWAYS verify key login works BEFORE disabling password auth (ADR-002 §1.2)

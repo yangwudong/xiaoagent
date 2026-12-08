@@ -1,4 +1,4 @@
-import type { DeviceStatus, PlayBehavior } from '@xiaomusic-listen/protocol';
+import type { DeviceStatus, PlayBehavior } from '@xiaoagent/protocol';
 
 export interface DeviceAdapter {
   readonly deviceId: string;

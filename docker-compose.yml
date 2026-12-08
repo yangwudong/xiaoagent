@@ -1,7 +1,7 @@
 services:
-  xiaomusic-listen:
-    image: ghcr.io/yangwudong/xiaomusic-listen:latest
-    container_name: xiaomusic-listen
+  xiaoagent:
+    image: ghcr.io/yangwudong/xiaoagent:latest
+    container_name: xiaoagent
     restart: unless-stopped
     # ADR-001 §4: bridge network + port mapping (speakers connect outbound to NAS)
     ports:

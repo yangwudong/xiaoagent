@@ -1,4 +1,4 @@
-import type { BuiltinPlatform, TrackCandidate } from '@xiaomusic-listen/shared';
+import type { BuiltinPlatform, TrackCandidate } from '@xiaoagent/shared';
 import { searchKg } from './platforms/kg.js';
 import { searchKw } from './platforms/kw.js';
 import { searchMg } from './platforms/mg.js';

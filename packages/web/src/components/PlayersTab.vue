@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import type { DeviceWithPlayer, LoopMode } from '@xiaomusic-listen/shared';
+import type { DeviceWithPlayer, LoopMode } from '@xiaoagent/shared';
 import { api, formatMs } from '../api';
 
 defineProps<{

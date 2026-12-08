@@ -1,14 +1,14 @@
 use std::path::PathBuf;
 use std::time::Instant;
 use tokio::sync::mpsc;
-use xiaomusic_speaker_agent::config::{AgentConfig, DEFAULT_CONFIG_PATH};
-use xiaomusic_speaker_agent::executor::{read_device_identity, Executor};
-use xiaomusic_speaker_agent::instruction_watcher::run_instruction_watcher;
-use xiaomusic_speaker_agent::log_ring;
-use xiaomusic_speaker_agent::mute_guard::MuteGuard;
-use xiaomusic_speaker_agent::ubus_listener::run_ubus_listener;
-use xiaomusic_speaker_agent::ws_client::{generate_boot_id, run_ws_loop, EventChannels, AGENT_VERSION};
-use xiaomusic_speaker_agent::{agent_err, agent_info};
+use xiaoagent_speaker::config::{AgentConfig, DEFAULT_CONFIG_PATH};
+use xiaoagent_speaker::executor::{read_device_identity, Executor};
+use xiaoagent_speaker::instruction_watcher::run_instruction_watcher;
+use xiaoagent_speaker::log_ring;
+use xiaoagent_speaker::mute_guard::MuteGuard;
+use xiaoagent_speaker::ubus_listener::run_ubus_listener;
+use xiaoagent_speaker::ws_client::{generate_boot_id, run_ws_loop, EventChannels, AGENT_VERSION};
+use xiaoagent_speaker::{agent_err, agent_info};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
@@ -30,7 +30,7 @@ async fn main() {
     let boot_id = generate_boot_id();
     let identity = read_device_identity().await;
     agent_info!(
-        "starting xiaomusic-speaker-agent v{} (sn={}, model={}, rom={}, bootId={})",
+        "starting xiaoagent-speaker v{} (sn={}, model={}, rom={}, bootId={})",
         AGENT_VERSION,
         identity.sn,
         identity.model,

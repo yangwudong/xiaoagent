@@ -2,7 +2,7 @@ import type {
   DeviceWithPlayer,
   PlayerSnapshot,
   VoiceLogRecord,
-} from '@xiaomusic-listen/shared';
+} from '@xiaoagent/shared';
 import type { AppDatabase } from '../db/index.js';
 import type { DeviceGateway } from '../device/gateway.js';
 import type { MusicResolver } from '../resolver/index.js';

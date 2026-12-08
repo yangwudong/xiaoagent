@@ -6,7 +6,7 @@ import {
   type AgentToServerMessage,
   type DeviceStatus,
   type ReqMessage,
-} from '@xiaomusic-listen/protocol';
+} from '@xiaoagent/protocol';
 
 export interface FakeAgentOptions {
   url: string;

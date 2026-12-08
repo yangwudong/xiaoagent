@@ -21,7 +21,7 @@ async function main() {
 
   if (ctx.generatedInitialPassword) {
     console.log('\n============================================================');
-    console.log('  xiaomusic-listen 首次启动：已生成随机初始管理员密码');
+    console.log('  xiaoagent 首次启动：已生成随机初始管理员密码');
     console.log(`  初始密码: ${ctx.generatedInitialPassword}`);
     console.log('  请在 Web UI 首次登录后立即修改此密码。');
     console.log('============================================================\n');
@@ -29,7 +29,7 @@ async function main() {
 
   await ctx.app.listen({ host: config.host, port: config.port });
   console.log(
-    `xiaomusic-listen listening on http://${config.host}:${config.port} (PUBLIC_BASE_URL=${config.publicBaseUrl})`
+    `xiaoagent listening on http://${config.host}:${config.port} (PUBLIC_BASE_URL=${config.publicBaseUrl})`
   );
 
   const onSignal = () => {

@@ -118,14 +118,14 @@ jobs:
         run: |
           cargo build --manifest-path packages/speaker-agent/Cargo.toml --release --target ${{ matrix.target }}
           mkdir -p dist/agent
-          cp packages/speaker-agent/target/${{ matrix.target }}/release/xiaomusic-speaker-agent \
-             dist/agent/xiaomusic-speaker-agent-${{ matrix.target }}
+          cp packages/speaker-agent/target/${{ matrix.target }}/release/xiaoagent-speaker \
+             dist/agent/xiaoagent-speaker-${{ matrix.target }}
           ls -lh dist/agent/
 
       - uses: actions/upload-artifact@v4
         with:
           name: speaker-agent-${{ matrix.target }}
-          path: dist/agent/xiaomusic-speaker-agent-${{ matrix.target }}
+          path: dist/agent/xiaoagent-speaker-${{ matrix.target }}
 
   release:
     name: Publish GitHub Release

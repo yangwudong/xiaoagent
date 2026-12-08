@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { QueueItem } from '@xiaomusic-listen/shared';
+import type { QueueItem } from '@xiaoagent/shared';
 import {
   createInitialPlayerState,
   reducePlayer,

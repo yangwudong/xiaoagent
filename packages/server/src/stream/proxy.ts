@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import type { Quality, ResolvedStream, TrackCandidate } from '@xiaomusic-listen/shared';
+import type { Quality, ResolvedStream, TrackCandidate } from '@xiaoagent/shared';
 import { assertOutboundUrlAllowed } from '../net/ssrf.js';
 import type { AudioFileCache, CachedAudioFile } from './cache.js';
 

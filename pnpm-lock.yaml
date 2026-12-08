@@ -25,10 +25,10 @@ importers:
       '@fastify/static':
         specifier: ^8.1.0
         version: 8.3.0
-      '@xiaomusic-listen/protocol':
+      '@xiaoagent/protocol':
         specifier: workspace:*
         version: link:../protocol
-      '@xiaomusic-listen/shared':
+      '@xiaoagent/shared':
         specifier: workspace:*
         version: link:../shared
       better-sqlite3:
@@ -77,7 +77,7 @@ importers:
 
   packages/web:
     dependencies:
-      '@xiaomusic-listen/shared':
+      '@xiaoagent/shared':
         specifier: workspace:*
         version: link:../shared
       vue:

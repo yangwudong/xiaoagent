@@ -6,7 +6,7 @@ import type {
   QueueItem,
   TrackCandidate,
   VoiceLogRecord,
-} from '@xiaomusic-listen/shared';
+} from '@xiaoagent/shared';
 import type { AppDatabase, DeviceRow } from '../db/index.js';
 import type { DeviceAdapter } from '../device/adapter.js';
 import type { MusicResolver } from '../resolver/index.js';
@@ -55,7 +55,7 @@ export class SpeakerSession {
   private lastPushedStreamUrl: string | null = null;
   private lastResolvedForItem = new Map<
     string,
-    { sourceId: string; platform: string; trackId: string; quality: import('@xiaomusic-listen/shared').Quality }
+    { sourceId: string; platform: string; trackId: string; quality: import('@xiaoagent/shared').Quality }
   >();
   private failedSourcesForItem = new Map<string, Set<string>>();
   private unsubscribers: Array<() => void> = [];

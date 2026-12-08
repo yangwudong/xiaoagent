@@ -13,7 +13,7 @@ import type {
   TrackCandidate,
   VoiceIntentType,
   WebWsEvent,
-} from '@xiaomusic-listen/shared';
+} from '@xiaoagent/shared';
 import { AuthService, parseCookieHeader, SESSION_COOKIE_NAME } from './auth/index.js';
 import type { ServerConfig } from './config.js';
 import { AppDatabase } from './db/index.js';
@@ -43,7 +43,7 @@ export async function buildApp(
   config: ServerConfig,
   opts: { dbPath?: string; startSources?: boolean; logger?: boolean } = {}
 ): Promise<AppContext> {
-  const dbPath = opts.dbPath ?? path.join(config.dataDir, 'xiaomusic-listen.db');
+  const dbPath = opts.dbPath ?? path.join(config.dataDir, 'xiaoagent.db');
   const db = new AppDatabase(dbPath);
   const auth = new AuthService(db);
   const { generatedPassword } = auth.ensureInitialized(config.adminPasswordEnv);
@@ -629,7 +629,7 @@ export async function buildApp(
       const pl = db.getPlaylist(req.params.playlistId);
       if (!pl) return reply.code(404).send({ error: '歌单不存在' });
       return {
-        format: 'xiaomusic-listen-playlist-v1',
+        format: 'xiaoagent-playlist-v1',
         name: pl.name,
         exportedAt: Date.now(),
         tracks: pl.tracks.map((t) => t.track),

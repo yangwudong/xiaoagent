@@ -1,11 +1,11 @@
-import type { DeviceStatus } from '@xiaomusic-listen/protocol';
+import type { DeviceStatus } from '@xiaoagent/protocol';
 import type {
   LoopMode,
   PlayerPhase,
   PlayerSnapshot,
   Quality,
   QueueItem,
-} from '@xiaomusic-listen/shared';
+} from '@xiaoagent/shared';
 
 export interface ExpectedChange {
   status: 0 | 1 | 2;

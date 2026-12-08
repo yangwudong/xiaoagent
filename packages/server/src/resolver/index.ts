@@ -5,7 +5,7 @@ import type {
   SourcePlatformTestResult,
   SourceTestReport,
   TrackCandidate,
-} from '@xiaomusic-listen/shared';
+} from '@xiaoagent/shared';
 import type { AppDatabase } from '../db/index.js';
 import { assertOutboundUrlAllowed } from '../net/ssrf.js';
 import { BUILTIN_SEARCHERS } from '../search/index.js';

@@ -7,7 +7,7 @@ import type {
   VoiceIntentType,
   VoiceLogRecord,
   VoiceRuleRecord,
-} from '@xiaomusic-listen/shared';
+} from '@xiaoagent/shared';
 import { api } from '../api';
 
 defineProps<{
@@ -150,7 +150,7 @@ function prefillFromLog(text: string) {
         class="rounded-lg border border-emerald-500/40 bg-emerald-950/30 p-3 text-xs space-y-2"
       >
         <div class="flex items-center justify-between text-emerald-300 font-medium">
-          <span>一次性设备配置（/data/xiaomusic-listen/config.json）</span>
+          <span>一次性设备配置（/data/xiaoagent/config.json）</span>
           <button class="text-slate-400 hover:text-white" @click="createdProvision = null">关闭</button>
         </div>
         <pre class="overflow-x-auto rounded bg-slate-950 p-2.5 text-emerald-200">{{ JSON.stringify(createdProvision.agentConfig, null, 2) }}</pre>

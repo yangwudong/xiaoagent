@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { TrackCandidate } from '@xiaomusic-listen/shared';
+import type { TrackCandidate } from '@xiaoagent/shared';
 import { CircuitBreakerManager } from '../resolver/circuit-breaker.js';
 import { parseMusicQuery, scoreAndRankCandidates, selectArtistQueueTracks } from '../resolver/matcher.js';
 import { AudioFileCache } from '../stream/cache.js';

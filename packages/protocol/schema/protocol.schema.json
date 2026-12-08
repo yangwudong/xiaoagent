@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://xiaomusic-listen.local/schemas/agent-protocol.v1.json",
-  "title": "XiaoMusicListenAgentProtocol",
+  "$id": "https://xiaoagent.local/schemas/agent-protocol.v1.json",
+  "title": "XiaoAgentProtocol",
   "description": "Single source of truth for Server <-> Speaker Agent WebSocket protocol (v1). Unknown properties are ignored on both sides for forward compatibility.",
   "x-protocolVersion": 1,
   "$defs": {

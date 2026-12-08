@@ -1,5 +1,5 @@
 [package]
-name = "xiaomusic-speaker-agent"
+name = "xiaoagent-speaker"
 version = "0.1.0"
 edition = "2021"
 description = "Minimal event-driven WebSocket agent for flashed XiaoAi LX06 speakers"

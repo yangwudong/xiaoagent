@@ -30,7 +30,7 @@ mod tests {
             public_base_url: "http://192.168.1.100:3000".into(),
             allow_restart_aivs: false,
             instruction_log_path: "/tmp/mico_aivs_lab/instruction.log".into(),
-            log_file: Some("/tmp/xiaomusic-listen.log".into()),
+            log_file: Some("/tmp/xiaoagent.log".into()),
             cmd_timeout_ms: 3000,
             default_mute_guard_ms: 8000,
         }

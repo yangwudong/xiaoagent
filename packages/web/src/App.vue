@@ -7,7 +7,7 @@ import type {
   SourceSummary,
   VoiceLogRecord,
   WebWsEvent,
-} from '@xiaomusic-listen/shared';
+} from '@xiaoagent/shared';
 import { api } from './api';
 import DevicesVoiceTab from './components/DevicesVoiceTab.vue';
 import PlayersTab from './components/PlayersTab.vue';
@@ -188,7 +188,7 @@ const TABS: Array<{ key: TabKey; label: string }> = [
     <div v-else-if="!authStatus.authenticated || authStatus.mustChangePassword" class="flex min-h-screen items-center justify-center p-4">
       <div class="w-full max-w-sm rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl space-y-5">
         <div>
-          <h1 class="text-xl font-bold text-white">xiaomusic-listen</h1>
+          <h1 class="text-xl font-bold text-white">XiaoAgent</h1>
           <p class="mt-1 text-xs text-slate-400">
             {{
               authStatus.mustChangePassword
@@ -230,7 +230,7 @@ const TABS: Array<{ key: TabKey; label: string }> = [
     <div v-else class="mx-auto max-w-6xl px-4 py-5 space-y-5">
       <header class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
         <div class="flex items-center gap-3">
-          <h1 class="text-xl font-bold tracking-tight text-white">xiaomusic-listen</h1>
+          <h1 class="text-xl font-bold tracking-tight text-white">XiaoAgent</h1>
           <span class="rounded-full bg-slate-800 px-2.5 py-0.5 text-xs text-slate-400">
             在线音箱 {{ devices.filter((d) => d.player.online).length }}/{{ devices.length }}
           </span>

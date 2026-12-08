@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import type { SourceSummary, SourceTestReport } from '@xiaomusic-listen/shared';
+import type { SourceSummary, SourceTestReport } from '@xiaoagent/shared';
 import { api } from '../api';
 
 defineProps<{

@@ -4,7 +4,7 @@
  * under Apache License 2.0 (see NOTICE). Modified for Node.js ESM/TypeScript.
  */
 import crypto from 'node:crypto';
-import type { TrackCandidate } from '@xiaomusic-listen/shared';
+import type { TrackCandidate } from '@xiaoagent/shared';
 import { extractQualities, formatPlayTime, formatSize } from '../utils.js';
 
 function createMgSignature(time: string, query: string): { sign: string; deviceId: string } {

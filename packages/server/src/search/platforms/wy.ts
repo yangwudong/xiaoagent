@@ -3,7 +3,7 @@
  * Adapted from lx-music-desktop (https://github.com/lyswhut/lx-music-desktop)
  * under Apache License 2.0 (see NOTICE). Modified for Node.js ESM/TypeScript.
  */
-import type { TrackCandidate } from '@xiaomusic-listen/shared';
+import type { TrackCandidate } from '@xiaoagent/shared';
 import { extractQualities, formatPlayTime, formatSize } from '../utils.js';
 
 export async function searchWy(

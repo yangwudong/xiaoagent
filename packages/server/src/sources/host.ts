@@ -4,7 +4,7 @@ import type {
   SourcePlatformCapability,
   SourceSummary,
   TrackCandidate,
-} from '@xiaomusic-listen/shared';
+} from '@xiaoagent/shared';
 import type { AppDatabase, SourceRow } from '../db/index.js';
 import { assertOutboundUrlAllowed } from '../net/ssrf.js';
 import { CircuitBreakerManager } from '../resolver/circuit-breaker.js';

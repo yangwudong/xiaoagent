@@ -10,12 +10,12 @@ AGENT_DIR="$REPO_ROOT/packages/speaker-agent"
 OUT_DIR="$REPO_ROOT/dist/agent"
 mkdir -p "$OUT_DIR"
 
-echo "==> Building xiaomusic-speaker-agent for target: $TARGET"
+echo "==> Building xiaoagent-speaker for target: $TARGET"
 
 if command -v cargo-zigbuild >/dev/null 2>&1; then
   rustup target add "$TARGET" >/dev/null 2>&1 || true
   cargo zigbuild --manifest-path "$AGENT_DIR/Cargo.toml" --release --target "$TARGET"
-  BIN="$AGENT_DIR/target/$TARGET/release/xiaomusic-speaker-agent"
+  BIN="$AGENT_DIR/target/$TARGET/release/xiaoagent-speaker"
 else
   if ! command -v docker >/dev/null 2>&1; then
     echo "ERROR: neither cargo-zigbuild nor docker found. Install cargo-zigbuild or Docker." >&2
@@ -48,10 +48,10 @@ else
       rustup target add $TARGET &&
       $LINKER_ENV=$LINKER cargo build --release --target $TARGET
     "
-  BIN="$AGENT_DIR/target/$TARGET/release/xiaomusic-speaker-agent"
+  BIN="$AGENT_DIR/target/$TARGET/release/xiaoagent-speaker"
 fi
 
-OUT_BIN="$OUT_DIR/xiaomusic-speaker-agent-$TARGET"
+OUT_BIN="$OUT_DIR/xiaoagent-speaker-$TARGET"
 cp "$BIN" "$OUT_BIN"
 chmod +x "$OUT_BIN"
 ls -lh "$OUT_BIN"

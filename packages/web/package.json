@@ -1,5 +1,5 @@
 {
-  "name": "@xiaomusic-listen/web",
+  "name": "@xiaoagent/web",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -9,7 +9,7 @@
     "typecheck": "vue-tsc -b --noEmit"
   },
   "dependencies": {
-    "@xiaomusic-listen/shared": "workspace:*",
+    "@xiaoagent/shared": "workspace:*",
     "vue": "^3.5.13"
   },
   "devDependencies": {

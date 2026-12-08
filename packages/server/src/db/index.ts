@@ -20,7 +20,7 @@ import type {
   VoiceIntentType,
   VoiceLogRecord,
   VoiceRuleRecord,
-} from '@xiaomusic-listen/shared';
+} from '@xiaoagent/shared';
 
 export const DEFAULT_LOOSE_BLACKLIST = [
   '新闻',

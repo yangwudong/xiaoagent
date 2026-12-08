@@ -3,7 +3,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import zlib from 'node:zlib';
 import tar from 'tar-stream';
-import type { SourcePlatformCapability } from '@xiaomusic-listen/shared';
+import type { SourcePlatformCapability } from '@xiaoagent/shared';
 
 const MAX_FILES = 200;
 const MAX_TOTAL_BYTES = 10 * 1024 * 1024; // 10MB

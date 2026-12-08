@@ -4,7 +4,7 @@
  * under Apache License 2.0 (see NOTICE). Modified for Node.js ESM/TypeScript.
  */
 import crypto from 'node:crypto';
-import type { TrackCandidate } from '@xiaomusic-listen/shared';
+import type { TrackCandidate } from '@xiaoagent/shared';
 import { extractQualities, formatPlayTime, formatSize } from '../utils.js';
 
 const PART_1_INDEXES = [23, 14, 6, 36, 16, 40, 7, 19];

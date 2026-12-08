@@ -1,6 +1,6 @@
-# xiaomusic-listen
+# XiaoAgent
 
-面向已刷机小爱音箱 Pro（LX06）的个人局域网自托管语音音乐服务。
+面向已刷机小爱音箱 Pro（LX06）的个人局域网自托管语音音频与智能代理服务（一期：音乐自由播放；后续规划：本地曲库 ID3 刮削、有声书/评书/播客、AI 语音对话与全屋播报）。
 
 - **零内置音源**：本软件不提供、不分发、不存储任何在线音乐播放源或受版权保护的音频内容；用户自行搜索并导入音源脚本/扩展。
 - **双音源支持**：
@@ -21,7 +21,7 @@
 
 ## 快速开始（Docker / 群晖 NAS x86_64）
 
-镜像由 GitHub Actions 自动构建并推送到 GHCR：`ghcr.io/yangwudong/xiaomusic-listen:latest`。
+镜像由 GitHub Actions 自动构建并推送到 GHCR：`ghcr.io/yangwudong/xiaoagent:latest`。
 
 1. 下载 `docker-compose.yml`，修改其中的 `PUBLIC_BASE_URL` 为音箱可访问的 NAS 局域网地址（例如 `http://192.168.1.100:3000`）。
 2. 启动容器：
@@ -38,7 +38,7 @@
 
    ./scripts/deploy-agent.sh \
      --host 192.168.1.50 \
-     --bin dist/agent/xiaomusic-speaker-agent-armv7-unknown-linux-musleabihf \
+     --bin dist/agent/xiaoagent-speaker-armv7-unknown-linux-musleabihf \
      --server-url ws://192.168.1.100:3000/agent/ws \
      --public-base-url http://192.168.1.100:3000 \
      --token <该音箱的独立token>

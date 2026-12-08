@@ -22,7 +22,7 @@ COPY packages/server packages/server
 COPY packages/web packages/web
 
 RUN pnpm build
-RUN pnpm --filter @xiaomusic-listen/server --prod deploy --legacy /deploy
+RUN pnpm --filter @xiaoagent/server --prod deploy --legacy /deploy
 
 FROM node:26-bookworm-slim AS runtime
 

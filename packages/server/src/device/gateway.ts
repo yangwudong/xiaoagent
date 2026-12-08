@@ -5,7 +5,7 @@ import {
   PROTOCOL_VERSION,
   parseAgentMessage,
   type ServerToAgentMessage,
-} from '@xiaomusic-listen/protocol';
+} from '@xiaoagent/protocol';
 import { AppDatabase, hashToken } from '../db/index.js';
 import { AgentWsAdapter } from './agent-ws-adapter.js';
 import type { DeviceAdapter } from './adapter.js';

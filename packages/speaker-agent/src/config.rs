@@ -1,9 +1,9 @@
 use serde::Deserialize;
 use std::path::Path;
 
-pub const DEFAULT_CONFIG_PATH: &str = "/data/xiaomusic-listen/config.json";
+pub const DEFAULT_CONFIG_PATH: &str = "/data/xiaoagent/config.json";
 pub const DEFAULT_INSTRUCTION_LOG: &str = "/tmp/mico_aivs_lab/instruction.log";
-pub const DEFAULT_LOG_FILE: &str = "/tmp/xiaomusic-listen.log";
+pub const DEFAULT_LOG_FILE: &str = "/tmp/xiaoagent.log";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AgentConfig {

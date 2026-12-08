@@ -1,4 +1,4 @@
-import type { LoopMode, VoiceIntentType, VoiceRuleRecord } from '@xiaomusic-listen/shared';
+import type { LoopMode, VoiceIntentType, VoiceRuleRecord } from '@xiaoagent/shared';
 import { DEFAULT_LOOSE_BLACKLIST } from '../db/index.js';
 
 export interface ParsedVoiceCommand {

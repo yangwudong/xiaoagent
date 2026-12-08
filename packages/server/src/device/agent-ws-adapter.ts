@@ -7,7 +7,7 @@ import {
   type ReqMessage,
   type ResMessage,
   type ServerToAgentMessage,
-} from '@xiaomusic-listen/protocol';
+} from '@xiaoagent/protocol';
 import type { DeviceAdapter } from './adapter.js';
 
 interface PendingRpc {

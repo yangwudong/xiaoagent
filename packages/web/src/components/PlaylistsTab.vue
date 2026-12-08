@@ -5,7 +5,7 @@ import type {
   PlayHistoryRecord,
   PlaylistDetail,
   PlaylistSummary,
-} from '@xiaomusic-listen/shared';
+} from '@xiaoagent/shared';
 import { api } from '../api';
 
 const props = defineProps<{

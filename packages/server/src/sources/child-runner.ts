@@ -6,7 +6,7 @@ import type {
   SourceHealth,
   SourcePlatformCapability,
   SourceUpdateAlert,
-} from '@xiaomusic-listen/shared';
+} from '@xiaoagent/shared';
 import type { AppDatabase, SourceRow } from '../db/index.js';
 import type { BridgeHttpRequest, RequestBridge } from './request-bridge.js';
 

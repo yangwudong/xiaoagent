@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
-import type { DeviceWithPlayer, PlaylistSummary, TrackCandidate } from '@xiaomusic-listen/shared';
+import type { DeviceWithPlayer, PlaylistSummary, TrackCandidate } from '@xiaoagent/shared';
 import { api, formatMs } from '../api';
 
 const props = defineProps<{

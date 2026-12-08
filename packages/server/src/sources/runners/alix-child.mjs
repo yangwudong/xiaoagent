@@ -43,7 +43,7 @@ function unsupportedApi(name) {
     {
       get(_target, prop) {
         return () => {
-          throw new Error(`Unsupported API in xiaomusic-listen: ${name}.${String(prop)}`);
+          throw new Error(`Unsupported API in xiaoagent: ${name}.${String(prop)}`);
         };
       },
     }
@@ -100,7 +100,7 @@ function createAnyListenApi() {
       }
     },
     registerListProviderAction() {
-      throw new Error('Unsupported API in xiaomusic-listen: registerListProviderAction');
+      throw new Error('Unsupported API in xiaoagent: registerListProviderAction');
     },
     app: unsupportedApi('app'),
     player: unsupportedApi('player'),

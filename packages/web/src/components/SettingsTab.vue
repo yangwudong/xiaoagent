@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
-import type { AppSettings, BuiltinPlatform } from '@xiaomusic-listen/shared';
+import type { AppSettings, BuiltinPlatform } from '@xiaoagent/shared';
 import { api } from '../api';
 
 const emit = defineEmits<{

@@ -1,4 +1,4 @@
-import type { Quality } from '@xiaomusic-listen/shared';
+import type { Quality } from '@xiaoagent/shared';
 
 export function formatPlayTime(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '00:00';

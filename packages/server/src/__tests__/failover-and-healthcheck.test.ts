@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { TrackCandidate } from '@xiaomusic-listen/shared';
+import type { TrackCandidate } from '@xiaoagent/shared';
 import { AppDatabase } from '../db/index.js';
 import { CircuitBreakerManager } from '../resolver/circuit-breaker.js';
 import { MusicResolver } from '../resolver/index.js';

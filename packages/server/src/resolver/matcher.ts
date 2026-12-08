@@ -1,4 +1,4 @@
-import type { TrackCandidate } from '@xiaomusic-listen/shared';
+import type { TrackCandidate } from '@xiaoagent/shared';
 
 // Common Traditional -> Simplified character pairs frequently seen in C-Pop titles/artists
 const TRAD_TO_SIMP: Record<string, string> = {
