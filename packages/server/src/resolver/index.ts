@@ -14,6 +14,7 @@ import { CircuitBreakerManager } from './circuit-breaker.js';
 import {
   isHighConfidenceMatch,
   normalizeText,
+  parseMusicQuery,
   scoreAndRankCandidates,
   selectArtistQueueTracks,
   stripBrackets,
@@ -65,10 +66,17 @@ export class MusicResolver {
 
     const controller = new AbortController();
     const collected: TrackCandidate[] = [];
+    const parsedQuery = parseMusicQuery(query);
+    // When no artist was specified (e.g. "播放小苹果"), wait for >=3 platforms before allowing
+    // early return so cross-platform popularity consensus picks the famous original!
+    const minBatchesForEarlyReturn = parsedQuery.artistHint
+      ? 1
+      : Math.min(3, Math.max(1, enabledPlatforms.length));
 
     return new Promise<ScoredCandidate[]>((resolve) => {
       let settled = false;
       let remaining = enabledPlatforms.length + 1; // +1 for alix extensions
+      let receivedNonEmpty = 0;
 
       const finish = () => {
         if (settled) return;
@@ -83,10 +91,12 @@ export class MusicResolver {
       const onBatch = (items: TrackCandidate[]) => {
         if (settled) return;
         if (items.length > 0) {
+          receivedNonEmpty += 1;
           collected.push(...items);
-          if (earlyReturn && mode === 'song') {
+          if (earlyReturn && mode === 'song' && receivedNonEmpty >= minBatchesForEarlyReturn) {
             const ranked = scoreAndRankCandidates(collected, query, mode);
-            if (isHighConfidenceMatch(ranked[0])) {
+            const threshold = parsedQuery.artistHint ? 105 : 100;
+            if (isHighConfidenceMatch(ranked[0]) && ranked[0].score >= threshold) {
               finish();
               return;
             }

@@ -143,12 +143,36 @@ export function scoreAndRankCandidates(
   const medianDuration =
     validDurations.length >= 3 ? validDurations[Math.floor(validDurations.length / 2)] : null;
 
+  // Compute per-platform popularity rank (order returned by each platform) AND cross-platform consensus
+  const platformSeenCount = new Map<string, number>();
+  const platformRank = new Map<TrackCandidate, number>();
+  const consensusPlatforms = new Map<string, Set<string>>();
+
+  for (const track of candidates) {
+    const rank = platformSeenCount.get(track.platform) ?? 0;
+    platformRank.set(track, rank);
+    platformSeenCount.set(track.platform, rank + 1);
+
+    const coreTitle = normalizeText(stripBrackets(track.title));
+    const primaryArtist = normalizeText(track.artist.split(/[、,\/&]/)[0] ?? track.artist);
+    if (coreTitle && primaryArtist) {
+      const key = `${coreTitle}::${primaryArtist}`;
+      let set = consensusPlatforms.get(key);
+      if (!set) {
+        set = new Set();
+        consensusPlatforms.set(key, set);
+      }
+      set.add(track.platform);
+    }
+  }
+
   const scored: ScoredCandidate[] = [];
 
   for (const track of candidates) {
     const fullTitleNorm = normalizeText(track.title);
     const coreTitleNorm = normalizeText(stripBrackets(track.title));
     const artistNorm = normalizeText(track.artist);
+    const primaryArtist = normalizeText(track.artist.split(/[、,\/&]/)[0] ?? track.artist);
 
     let score = 0;
 
@@ -184,6 +208,21 @@ export function scoreAndRankCandidates(
       }
     }
 
+    // Platform popularity rank bonus (platforms sort search results by popularity)
+    const rank = platformRank.get(track) ?? 99;
+    if (rank === 0) score += 12;
+    else if (rank === 1) score += 8;
+    else if (rank === 2) score += 4;
+    else if (rank === 3) score += 2;
+
+    // Cross-platform consensus bonus: popular original tracks appear across multiple platforms
+    if (coreTitleNorm && primaryArtist) {
+      const count = consensusPlatforms.get(`${coreTitleNorm}::${primaryArtist}`)?.size ?? 1;
+      if (count > 1) {
+        score += (count - 1) * 18;
+      }
+    }
+
     // Penalize unwanted version words unless explicitly requested
     for (const kw of VERSION_KEYWORDS) {
       if (fullTitleNorm.includes(kw) && !q.requestedVersions.has(kw)) {
@@ -214,7 +253,7 @@ export function scoreAndRankCandidates(
 export function isHighConfidenceMatch(scored: ScoredCandidate | undefined): boolean {
   if (!scored) return false;
   if (scored.track.durationSec !== undefined && scored.track.durationSec < 30) return false;
-  // Exact single-title match ("晴天") scores 65 + 5 = 70; artist+title exact scores 100+.
+  // Exact single-title match ("晴天") scores >= 70; artist+title exact scores 100+.
   return scored.score >= 70;
 }
 

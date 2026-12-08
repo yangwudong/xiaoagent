@@ -57,6 +57,16 @@ describe('CircuitBreaker, Matcher, and Range StreamProxy', () => {
 
     const artistQueue = selectArtistQueueTracks(candidates, '周杰伦', '晴天', 10);
     expect(artistQueue.map((t) => t.id)).toEqual(['4']); // excludes 晴天, Live, preview, 伴奏
+
+    // Cross-platform popularity consensus picks 筷子兄弟 over obscure single-platform match 自然卷
+    const xpg: TrackCandidate[] = [
+      { id: 'm1', platform: 'mg', title: '小苹果', artist: '自然卷', durationSec: 146, qualities: ['320k'], rawMeta: {} },
+      { id: 'k1', platform: 'kw', title: '小苹果', artist: '筷子兄弟', durationSec: 213, qualities: ['320k'], rawMeta: {} },
+      { id: 't1', platform: 'tx', title: '小苹果', artist: '筷子兄弟', durationSec: 213, qualities: ['320k'], rawMeta: {} },
+      { id: 'g1', platform: 'kg', title: '小苹果', artist: '筷子兄弟', durationSec: 213, qualities: ['320k'], rawMeta: {} },
+    ];
+    const xpgRanked = scoreAndRankCandidates(xpg, '小苹果', 'song');
+    expect(xpgRanked[0].track.artist).toBe('筷子兄弟');
   });
 
   describe('StreamProxy Range passthrough, consistency check & full-cache fallback', () => {
