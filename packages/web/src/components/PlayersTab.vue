@@ -150,15 +150,108 @@ async function favoriteCurrent(dev: DeviceWithPlayer) {
         <!-- Header -->
         <div class="flex items-start justify-between gap-2">
           <div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <h2 class="text-lg font-semibold text-white">{{ dev.name }}</h2>
-              <span
-                class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium"
-                :class="dev.player.online ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-700 text-slate-400'"
-              >
-                <span class="h-1.5 w-1.5 rounded-full" :class="dev.player.online ? 'bg-emerald-400' : 'bg-slate-500'" />
-                {{ dev.player.online ? '在线' : '离线' }}
-              </span>
+
+              <!-- Compact Status + RTT Pill with Hover Diagnostic Popover -->
+              <div class="group/diag relative inline-flex">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium transition"
+                  :class="
+                    dev.player.online
+                      ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300 hover:border-emerald-400/50'
+                      : 'border-slate-700 bg-slate-800 text-slate-400'
+                  "
+                  :title="dev.player.online ? '悬停查看连接诊断，点击测延迟' : '设备离线'"
+                  @click="dev.player.online && pingDevice(dev.id)"
+                >
+                  <span
+                    class="h-1.5 w-1.5 rounded-full"
+                    :class="dev.player.online ? 'bg-emerald-400' : 'bg-slate-500'"
+                  />
+                  <span>{{ dev.player.online ? '在线' : '离线' }}</span>
+                  <span
+                    v-if="
+                      dev.player.online &&
+                      dev.player.telemetry?.lastRttMs !== null &&
+                      dev.player.telemetry?.lastRttMs !== undefined
+                    "
+                    class="border-l border-emerald-500/30 pl-1.5 font-mono text-[11px] tabular-nums"
+                    :class="rttClass(dev.player.telemetry?.lastRttMs)"
+                  >
+                    {{ pinging[dev.id] ? '...' : `${dev.player.telemetry.lastRttMs}ms` }}
+                  </span>
+                </button>
+
+                <!-- Floating Diagnostic Popover -->
+                <div
+                  class="pointer-events-none invisible absolute left-0 top-full z-30 mt-2 w-72 rounded-xl border border-slate-700/90 bg-slate-950/95 p-3.5 text-xs shadow-2xl backdrop-blur opacity-0 transition-all duration-150 group-hover/diag:pointer-events-auto group-hover/diag:visible group-hover/diag:opacity-100"
+                >
+                  <div class="mb-2 flex items-center justify-between border-b border-slate-800 pb-1.5">
+                    <span class="font-medium text-slate-200">连接与运行诊断</span>
+                    <button
+                      v-if="dev.player.online"
+                      type="button"
+                      :disabled="pinging[dev.id]"
+                      class="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-indigo-300 hover:bg-slate-700 disabled:opacity-50"
+                      @click.stop="pingDevice(dev.id)"
+                    >
+                      {{ pinging[dev.id] ? '探测中...' : '测延迟' }}
+                    </button>
+                  </div>
+                  <div class="grid grid-cols-2 gap-x-3 gap-y-1.5 font-mono text-[11px]">
+                    <div class="text-slate-500">RPC 延迟</div>
+                    <div class="text-right tabular-nums font-semibold" :class="rttClass(dev.player.telemetry?.lastRttMs)">
+                      {{
+                        dev.player.telemetry?.lastRttMs !== null && dev.player.telemetry?.lastRttMs !== undefined
+                          ? `${dev.player.telemetry.lastRttMs} ms`
+                          : '—'
+                      }}
+                    </div>
+                    <div class="text-slate-500">持续在线</div>
+                    <div class="text-right tabular-nums text-slate-200">
+                      {{ dev.player.online ? formatUptime(dev.player.telemetry?.connectedAt, nowMs) : '离线' }}
+                    </div>
+                    <div class="text-slate-500">最近取链</div>
+                    <div class="text-right tabular-nums text-slate-200">
+                      {{
+                        dev.player.telemetry?.lastResolveMs !== null && dev.player.telemetry?.lastResolveMs !== undefined
+                          ? `${dev.player.telemetry.lastResolveMs} ms`
+                          : '—'
+                      }}
+                    </div>
+                    <div class="text-slate-500">连接来源</div>
+                    <div class="text-right truncate text-slate-300">
+                      {{ dev.player.telemetry?.remoteIp || '—' }}
+                    </div>
+                    <div class="text-slate-500">Agent / Proto</div>
+                    <div class="text-right text-slate-300">
+                      v{{ dev.agentVersion || '-' }} / v{{ dev.player.telemetry?.proto ?? '-' }}
+                    </div>
+                    <div class="text-slate-500">事件 / 丢序</div>
+                    <div class="text-right tabular-nums text-slate-300">
+                      #{{ dev.player.telemetry?.eventSeq ?? 0 }} /
+                      <span :class="(dev.player.telemetry?.seqGaps ?? 0) > 0 ? 'text-amber-400' : ''">
+                        {{ dev.player.telemetry?.seqGaps ?? 0 }}
+                      </span>
+                    </div>
+                    <div class="text-slate-500">重连 / Epoch</div>
+                    <div class="text-right tabular-nums text-slate-300">
+                      {{ dev.player.telemetry?.reconnectCount ?? 0 }} / #{{ dev.player.epoch }}
+                    </div>
+                    <div class="text-slate-500">最近活跃</div>
+                    <div class="text-right text-slate-300">
+                      {{ formatRelativeSec(dev.player.telemetry?.lastEventAt, nowMs) }}
+                    </div>
+                    <div class="text-slate-500">语音控制态</div>
+                    <div class="text-right" :class="dev.player.activeControl ? 'text-emerald-400' : 'text-slate-400'">
+                      {{ dev.player.activeControl ? '接管中' : '放行' }}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
               <span class="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-400">
                 {{ dev.player.phase }}
               </span>
@@ -316,67 +409,6 @@ async function favoriteCurrent(dev: DeviceWithPlayer) {
             {{ busy[dev.id] ? '解析中...' : '点播' }}
           </button>
         </form>
-
-        <!-- Technical Telemetry Panel -->
-        <div class="rounded-lg border border-slate-800/80 bg-slate-950/60 p-3 text-xs space-y-2">
-          <div class="flex items-center justify-between text-[11px] text-slate-400">
-            <span class="font-medium text-slate-300">连接与运行诊断</span>
-            <button
-              v-if="dev.player.online"
-              :disabled="pinging[dev.id]"
-              class="rounded border border-slate-700/80 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-300 transition hover:border-indigo-500/50 hover:text-white disabled:opacity-50"
-              @click="pingDevice(dev.id)"
-            >
-              {{ pinging[dev.id] ? '探测中...' : '测延迟' }}
-            </button>
-          </div>
-          <div class="grid grid-cols-2 gap-2 sm:grid-cols-4 font-mono">
-            <div class="rounded bg-slate-900/80 px-2.5 py-1.5">
-              <div class="text-[10px] text-slate-500">设备 IP</div>
-              <div class="mt-0.5 truncate text-slate-200">
-                {{ dev.player.telemetry?.remoteIp || '—' }}
-              </div>
-            </div>
-            <div class="rounded bg-slate-900/80 px-2.5 py-1.5">
-              <div class="text-[10px] text-slate-500">RPC 延迟</div>
-              <div class="mt-0.5 tabular-nums font-semibold" :class="rttClass(dev.player.telemetry?.lastRttMs)">
-                {{
-                  dev.player.telemetry?.lastRttMs !== null && dev.player.telemetry?.lastRttMs !== undefined
-                    ? `${dev.player.telemetry.lastRttMs} ms`
-                    : '—'
-                }}
-              </div>
-            </div>
-            <div class="rounded bg-slate-900/80 px-2.5 py-1.5">
-              <div class="text-[10px] text-slate-500">持续在线</div>
-              <div class="mt-0.5 tabular-nums text-slate-200">
-                {{ dev.player.online ? formatUptime(dev.player.telemetry?.connectedAt, nowMs) : '离线' }}
-              </div>
-            </div>
-            <div class="rounded bg-slate-900/80 px-2.5 py-1.5">
-              <div class="text-[10px] text-slate-500">最近取链</div>
-              <div class="mt-0.5 tabular-nums text-slate-200">
-                {{
-                  dev.player.telemetry?.lastResolveMs !== null && dev.player.telemetry?.lastResolveMs !== undefined
-                    ? `${dev.player.telemetry.lastResolveMs} ms`
-                    : '—'
-                }}
-              </div>
-            </div>
-          </div>
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-slate-500">
-            <span>Agent v{{ dev.agentVersion || '-' }}</span>
-            <span>Proto v{{ dev.player.telemetry?.proto ?? '-' }}</span>
-            <span>事件 #{{ dev.player.telemetry?.eventSeq ?? 0 }}</span>
-            <span :class="(dev.player.telemetry?.seqGaps ?? 0) > 0 ? 'text-amber-400' : ''">
-              丢序 {{ dev.player.telemetry?.seqGaps ?? 0 }}
-            </span>
-            <span>重连 {{ dev.player.telemetry?.reconnectCount ?? 0 }}</span>
-            <span>Epoch #{{ dev.player.epoch }}</span>
-            <span>活跃 {{ formatRelativeSec(dev.player.telemetry?.lastEventAt, nowMs) }}</span>
-            <span>控制态 {{ dev.player.activeControl ? '接管中' : '放行' }}</span>
-          </div>
-        </div>
 
         <!-- Queue drawer -->
         <div class="border-t border-slate-800 pt-2">

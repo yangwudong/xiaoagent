@@ -1,0 +1,42 @@
+# XiaoAgent 实施进度与路线图
+
+> 本文件仅记录公开的架构进展与后续规划，不含任何个人内网地址、设备序列号或凭据。
+
+## 已完成（一期：音乐自由播放核心闭环）
+
+- **协议单一事实源**（`packages/protocol`）：JSON Schema → TS / Rust 双向生成与 CI 校验（`proto: 1`）。
+- **音箱端极简 Rust Agent**（`packages/speaker-agent`，ARMv7 musl 静态二进制 ~835 KB，常驻 ~1.2 MB RSS）：
+  - `ubus listen` + `inotify` 事件驱动，零 10ms 轮询、零 syslog 风暴；
+  - 仅白名单 argv 执行 `ubus`（无 `sh -c`），URL 校验、本地超时/断线自动恢复 `mute_guard`；
+  - `hello` 上报 `sn / model / rom / bootId / status` 快照，支持断线重连状态对账。
+- **服务端与双音源隔离**（`packages/server`，Node 26 LTS + Fastify + `ws` + SQLite）：
+  - 强制管理员鉴权（首次随机密码 + 强制改密）、设备独立 Token + SN 绑定、出站 SSRF 防护；
+  - 每个音源独立 `--permission` 子进程（禁直连网络、IPC `RequestBridge`、`redirect: 'manual'`）；
+  - 支持 **洛雪自定义源（`.js`）** + 5 平台内置元数据搜索（`kw/tx/wy/kg/mg`）与 **any-listen `.alix` 扩展**（TOFU 公钥固定）；
+  - 跨平台热度共识选歌、四级自动故障切换、单源/全量检测（含 `Range: bytes=0-0` 音频直链可达探测）、5 分钟熔断 + 2 QPS 限流 + 跨音箱并发合并；
+  - HTTP `206 Range` 音频流代理（直通 + Range 一致性校验 + 完整缓存/ffmpeg 兜底）。
+- **语音路由与状态机**：
+  - 支持流式半句预静音（`播放...` 前缀秒拦截）、宽松模式黑名单、播歌手（含 `的歌曲`）、控制口令活跃态门控；
+  - 纯函数 `reducePlayer`、`1 -> 1` 切歌 `getStatus()` 主动起播确认、`streamReadToEnd` 已播时长校验、5 秒 WS 实时进度同步。
+- **Web 管理端**（`packages/web`，Vue 3 + Vite + Tailwind）：
+  - 音箱控制台（实时进度条拖动、悬停诊断浮层、独立队列与播放模式）、搜索页（官方品牌色平台标签、筛选胶囊、专辑封面、双击直播）、音源管理、歌单/历史、设备与自定义语音规则、系统设置。
+- **CI / CD**：GitHub Actions 自动跑 Node 26 + Rust 测试、推送 `ghcr.io/yangwudong/xiaoagent:latest`（`linux/amd64`）、交叉编译 `armv7` / `aarch64` Rust Agent；`main` 分支保护已开启。
+
+## 后续 TODO 与演进规划
+
+### 短期优化（一期收尾）
+- [ ] **Rust Agent 上报真实局域网 IP**：在 `hello` 消息中新增可选字段 `localIp`（读取 `wlan0` IPv4），解决容器 bridge 模式下诊断浮层显示网桥网关 IP 的问题（需同步更新 `packages/protocol/schema/protocol.schema.json` 并重新交叉编译 Agent）。
+- [ ] **音箱端多音箱实机接入**：完成所有目标 LX06 设备的纯净 SSH 固件刷写与 Agent 部署。
+- [ ] **Rust Agent 细节打磨**：升级 `AsyncFd::new` 消除 `tokio` 弃用编译警告。
+
+### 二期：本地曲库 + 有声书 / 评书 / 播客 + 全屋播报
+- [ ] **本地曲库与 ID3 刮削索引**：只读挂载本地音乐目录，提取 ID3/FLAC 元数据并结合在线平台补全标签建索引，支持配置「本地优先 / 网络优先」混合搜索与播放。
+- [ ] **有声书 / 评书 / 播客 RSS**：
+  - 支持本地有声书目录、WebDAV、播客 RSS 订阅；
+  - 按专辑记住「第 N 集 + 毫秒断点」续播、跳过片头片尾、定时关机（「30 分钟后停止播放」）。
+- [ ] **全屋通知 / 语音播报 Webhook**：提供鉴权 Webhook（供监控/智能家居调用），支持指定音箱或全屋 TTS 播报（播报后自动恢复原音乐）。
+
+### 三期：豆包式 AI 多轮语音互动
+- [ ] 复用现有 `instruction.log` 获取小米云 ASR 原文（音箱零额外 CPU/内存负担，兼容 128MB LX06）；
+- [ ] 支持特定前缀触发或进入连续对话态：调用 OpenAI 兼容 / 豆包大模型（带上下文记忆与联网搜索）→ 流式切句 TTS 推送 → 播完通过 `pnshelper` 静默续唤醒继续倾听，说「退下 / 好了」退出。
+- [ ] 日常听歌小功能：「这首歌叫什么」、单曲拉黑名单（随机播放自动跳过）。

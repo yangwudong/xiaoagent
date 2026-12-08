@@ -1,6 +1,9 @@
 # 参考项目源码（含 AGPL 代码），严禁入库，见 docs/adr/001 §5
 /references/
 
+# 本地会话交接/私有备忘（严禁提交到公有仓库）
+.local-handoff.md
+
 node_modules/
 dist/
 target/
