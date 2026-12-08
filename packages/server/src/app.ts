@@ -45,7 +45,7 @@ export interface AppContext {
 
 export async function buildApp(
   config: ServerConfig,
-  opts: { dbPath?: string; startSources?: boolean; logger?: boolean } = {}
+  opts: { dbPath?: string; startSources?: boolean; logger?: boolean; pauseReleaseMs?: number } = {}
 ): Promise<AppContext> {
   const logger = createLogger({ enabled: opts.logger ?? false });
   const dbPath = opts.dbPath ?? path.join(config.dataDir, 'xiaoagent.db');
@@ -132,7 +132,8 @@ export async function buildApp(
     resolver,
     streamProxy,
     config.publicBaseUrl,
-    hasWebSubscribers
+    hasWebSubscribers,
+    opts.pauseReleaseMs
   );
   playerManagerRef = playerManager;
 

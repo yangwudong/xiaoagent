@@ -48,6 +48,8 @@ export interface PlayerState {
   protectionWindow: ProtectionWindow | null;
   streamReadToEnd: boolean;
   playStartedAtMs: number;
+  /** >0 => speaker player was released after a long pause; resume re-pushes and seeks here. */
+  releasedResumeMs: number;
 }
 
 export type PlayerEvent =
@@ -77,10 +79,11 @@ export type PlayerEvent =
   | { type: 'CLOUD_SPEAK_OR_PLAY_IN_DIALOG'; dialogId: string; isCloudPlay: boolean; now: number }
   | { type: 'CLOSE_PROTECTION_WINDOW'; restoreMute: boolean }
   | { type: 'SET_RESTARTING_AIVS'; active: boolean }
-  | { type: 'PREEMPTED_TIMEOUT'; now: number };
+  | { type: 'PREEMPTED_TIMEOUT'; now: number }
+  | { type: 'PAUSE_IDLE_RELEASE'; now: number };
 
 export type PlayerEffect =
-  | { type: 'RESOLVE_AND_PUSH_CURRENT'; epoch: number; audioId: string; isFallback?: boolean }
+  | { type: 'RESOLVE_AND_PUSH_CURRENT'; epoch: number; audioId: string; isFallback?: boolean; resumeAtMs?: number }
   | { type: 'REPUSH_CURRENT_URL' }
   | { type: 'SEND_PAUSE' }
   | { type: 'SEND_RESUME' }
@@ -97,6 +100,11 @@ export const EXPECTED_WINDOW_MS = 2000;
 export const XIAOAI_ACTIVITY_WINDOW_MS = 10_000;
 export const MAX_CONSECUTIVE_FAILURES = 3;
 export const MAX_CLOUD_PLAY_REPUSH = 2;
+/**
+ * A user pause holds the firmware's VLC decoder + buffers in RAM (~7.5 MB on LX06, ~3% CPU idle-spin).
+ * After this long paused we send `stop` to release it, keeping queue + position for a seamless resume.
+ */
+export const PAUSE_RELEASE_MS = 15 * 60 * 1000;
 
 export function createInitialPlayerState(init: {
   deviceId: string;
@@ -138,6 +146,7 @@ export function createInitialPlayerState(init: {
     protectionWindow: null,
     streamReadToEnd: false,
     playStartedAtMs: 0,
+    releasedResumeMs: 0,
   };
 }
 
@@ -189,6 +198,11 @@ export function computeNextIndex(
     return 0;
   }
   return next;
+}
+
+function fmtMs(ms: number): string {
+  const t = Math.floor(ms / 1000);
+  return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
 }
 
 function nextEpochAudio(state: PlayerState): { epoch: number; audioSeq: number; audioId: string } {
@@ -248,6 +262,27 @@ export function reducePlayer(
   state: PlayerState,
   event: PlayerEvent,
   randomFn: () => number = Math.random
+): { state: PlayerState; effects: PlayerEffect[] } {
+  const out = reducePlayerInner(state, event, randomFn);
+  // A released-after-long-pause marker only survives while we remain paused on the same track;
+  // any other transition (next/select/new queue/stop/foreign takeover) invalidates it.
+  if (
+    out.state.releasedResumeMs > 0 &&
+    event.type !== 'PAUSE_IDLE_RELEASE' &&
+    (out.state.phase !== 'paused' ||
+      out.state.currentAudioId !== state.currentAudioId ||
+      out.state.currentIndex !== state.currentIndex)
+  ) {
+    out.state = { ...out.state, releasedResumeMs: 0 };
+    if (out.state.alert?.startsWith('暂停超过')) out.state.alert = null;
+  }
+  return out;
+}
+
+function reducePlayerInner(
+  state: PlayerState,
+  event: PlayerEvent,
+  randomFn: () => number
 ): { state: PlayerState; effects: PlayerEffect[] } {
   const effects: PlayerEffect[] = [];
 
@@ -772,11 +807,13 @@ export function reducePlayer(
 
     case 'USER_RESUME': {
       if (state.queue.length === 0) return { state, effects };
-      // If restored after server restart (no currentAudioId on device), push the track fresh
-      if (!state.activeControl || !state.currentAudioId) {
+      // If restored after server restart (no currentAudioId on device) or the player was released
+      // after a long pause, push the track fresh (re-resolving an URL that may have expired).
+      if (!state.activeControl || !state.currentAudioId || state.releasedResumeMs > 0) {
         const idx = state.currentIndex >= 0 ? state.currentIndex : 0;
         const { epoch, audioSeq, audioId } = nextEpochAudio(state);
-        effects.push({ type: 'RESOLVE_AND_PUSH_CURRENT', epoch, audioId });
+        const resumeAtMs = state.releasedResumeMs > 0 ? state.releasedResumeMs : undefined;
+        effects.push({ type: 'RESOLVE_AND_PUSH_CURRENT', epoch, audioId, resumeAtMs });
         return {
           state: {
             ...state,
@@ -785,8 +822,11 @@ export function reducePlayer(
             epoch,
             audioSeq,
             currentAudioId: audioId,
+            currentToken: null,
             activeControl: true,
             alert: null,
+            releasedResumeMs: 0,
+            streamReadToEnd: false,
             expectedChange: { status: 1, untilMs: event.now + EXPECTED_WINDOW_MS },
           },
           effects,
@@ -981,6 +1021,31 @@ export function reducePlayer(
       if (!state.protectionWindow) return { state, effects };
       if (event.restoreMute) effects.push({ type: 'MUTE_GUARD', on: false });
       return { state: { ...state, protectionWindow: null }, effects };
+    }
+
+    case 'PAUSE_IDLE_RELEASE': {
+      // Only a still-paused track we own; never touches preempted/idle/loading.
+      if (
+        state.phase !== 'paused' ||
+        !state.activeControl ||
+        !state.currentAudioId ||
+        state.releasedResumeMs > 0
+      ) {
+        return { state, effects };
+      }
+      effects.push({ type: 'SEND_STOP' });
+      const pos = Math.max(1, state.positionMs);
+      return {
+        state: {
+          ...state,
+          // Still "paused" from the user's point of view: queue, index and position are kept.
+          releasedResumeMs: pos,
+          currentToken: null,
+          expectedChange: { status: 0, untilMs: event.now + EXPECTED_WINDOW_MS },
+          alert: `暂停超过 ${Math.round(PAUSE_RELEASE_MS / 60000)} 分钟，已释放音箱播放器；点击播放将从 ${fmtMs(pos)} 继续`,
+        },
+        effects,
+      };
     }
 
     case 'SET_RESTARTING_AIVS': {

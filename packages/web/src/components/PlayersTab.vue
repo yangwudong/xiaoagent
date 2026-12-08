@@ -9,6 +9,7 @@ import {
   ListMusic,
   ListX,
   LoaderCircle,
+  Moon,
   Pause,
   Play,
   Plus,
@@ -83,6 +84,11 @@ onMounted(() => {
 onUnmounted(() => {
   if (tickTimer) clearInterval(tickTimer);
 });
+
+/** Long-pause release is informational (resume works normally), not a warning. */
+function isReleaseNotice(alert: string): boolean {
+  return alert.startsWith('暂停超过');
+}
 
 function current(dev: DeviceWithPlayer) {
   return dev.player.queue[dev.player.currentIndex];
@@ -351,9 +357,15 @@ async function favoriteCurrent(dev: DeviceWithPlayer) {
         <!-- Alert -->
         <div
           v-if="dev.player.alert"
-          class="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+          class="flex items-start gap-2 rounded-lg border px-3 py-2 text-xs"
+          :class="
+            isReleaseNotice(dev.player.alert)
+              ? 'border-brand-500/25 bg-brand-500/10 text-brand-200'
+              : 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+          "
         >
-          <CircleExclamationPoint class="mt-px size-3.5 shrink-0" />
+          <Moon v-if="isReleaseNotice(dev.player.alert)" class="mt-px size-3.5 shrink-0" />
+          <CircleExclamationPoint v-else class="mt-px size-3.5 shrink-0" />
           {{ dev.player.alert }}
         </div>
 

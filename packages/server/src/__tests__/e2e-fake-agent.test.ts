@@ -45,7 +45,7 @@ describe('End-to-End Integration: Auth, 2 Independent FakeAgents, Voice Playback
         webDistDir: null,
         localTestAudioDir: null,
       },
-      { dbPath: path.join(tmpDir, 'test.db'), startSources: true }
+      { dbPath: path.join(tmpDir, 'test.db'), startSources: true, pauseReleaseMs: 400 }
     );
 
     const addr = await ctx.app.listen({ host: '127.0.0.1', port: 0 });
@@ -187,6 +187,32 @@ send(EVENT_NAMES.inited, {
     expect(
       agentBedroom.receivedCommands.some((c) => c.cmd === 'play_op' && c.params.action === 'pause')
     ).toBe(true);
+
+    // 8b. Long pause releases the speaker player (pauseReleaseMs=400 in this test), keeps queue,
+    //     and resume re-pushes a fresh URL and seeks back to the paused position.
+    agentBedroom.emitPlayStatus({ ...agentBedroom.status, status: 2, positionMs: 22_286 });
+    await new Promise((r) => setTimeout(r, 700));
+    const stopCmd = agentBedroom.receivedCommands.find((c) => c.cmd === 'play_op' && c.params.action === 'stop');
+    expect(stopCmd).toBeTruthy();
+    const relState = (await (
+      await fetch(`${base}/api/devices`, { headers: { Cookie: cookieHeader } })
+    ).json()) as { devices: Array<{ id: string; player: { phase: string; alert: string | null; queue: unknown[] } }> };
+    const bedRel = relState.devices.find((d) => d.id === bedroom.device.id)!;
+    expect(bedRel.player.phase).toBe('paused');
+    expect(bedRel.player.queue).toHaveLength(1);
+    expect(bedRel.player.alert).toContain('00:22');
+
+    const pushesBefore = agentBedroom.receivedCommands.filter((c) => c.cmd === 'play_music').length;
+    const resumeRes = await fetch(`${base}/api/devices/${bedroom.device.id}/control`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({ action: 'resume' }),
+    });
+    expect(resumeRes.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(agentBedroom.receivedCommands.filter((c) => c.cmd === 'play_music').length).toBe(pushesBefore + 1);
+    const seekCmd = agentBedroom.receivedCommands.filter((c) => c.cmd === 'seek').at(-1);
+    expect(seekCmd?.params).toEqual({ positionMs: 22_286 });
 
     // 9. Non-music utterance on living room -> ignored (zero control/playback commands sent)
     const nonProbeCmds = () => agentLiving.receivedCommands.filter((c) => c.cmd !== 'get_status').length;
