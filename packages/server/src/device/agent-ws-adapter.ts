@@ -139,6 +139,11 @@ export class AgentWsAdapter implements DeviceAdapter {
       for (const cb of this.muteExpiredListeners) {
         cb(msg.data.restoredVolume, msg.t);
       }
+    } else if (msg.event === 'log') {
+      // Speaker logs live on the server only (the speaker never persists logs to flash).
+      const line = `[agent:${this.deviceId}] ${msg.data.msg.slice(0, 1024)}`;
+      if (msg.data.level === 'info') this.log.info(line);
+      else this.log.warn(line);
     }
   }
 

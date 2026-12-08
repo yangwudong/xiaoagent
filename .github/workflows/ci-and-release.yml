@@ -93,10 +93,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: armv7-unknown-linux-musleabihf
-            cc_pkg: gcc-arm-linux-gnueabihf
-            linker_env: CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER
-            linker: arm-linux-gnueabihf-gcc
+          # LX06 runs a 64-bit (aarch64) kernel with a 32-bit userland. Ship aarch64 ONLY:
+          # 32-bit musl calls clock_gettime64/statx (syscalls 403/397) that kernel 4.9 lacks,
+          # and each failure dumps registers into syslog, which the firmware rotates onto flash.
           - target: aarch64-unknown-linux-musl
             cc_pkg: gcc-aarch64-linux-gnu
             linker_env: CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER

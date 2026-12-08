@@ -5,6 +5,18 @@ use std::time::Duration;
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 
+/// tmpfs (RAM) marker holding the pre-mute volume, so a crash/OOM-kill inside the mute window
+/// is healed by the next agent process. Never placed on /data (flash).
+pub const MUTE_MARKER_PATH: &str = "/tmp/.xiaoagent-muted";
+
+fn write_marker(vol: u8) {
+    let _ = std::fs::write(MUTE_MARKER_PATH, vol.to_string());
+}
+
+fn clear_marker() {
+    let _ = std::fs::remove_file(MUTE_MARKER_PATH);
+}
+
 #[derive(Default)]
 struct GuardState {
     saved_volume: Option<u8>,
@@ -65,6 +77,9 @@ impl MuteGuard {
         let mut st = self.state.lock().await;
         if st.saved_volume.is_none() {
             st.saved_volume = captured_vol;
+            if let Some(v) = captured_vol {
+                write_marker(v);
+            }
         }
         if let Some(h) = st.timer_handle.take() {
             h.abort();
@@ -95,8 +110,26 @@ impl MuteGuard {
             self.executor
                 .set_volume(&SetVolumeParams { volume: vol })
                 .await?;
+            clear_marker();
         }
         Ok(saved)
+    }
+
+    /// On startup: if a previous agent died while muted, restore that volume.
+    pub async fn recover_after_crash(&self) -> Option<u8> {
+        let raw = std::fs::read_to_string(MUTE_MARKER_PATH).ok()?;
+        let vol: u8 = raw.trim().parse().ok().filter(|v: &u8| *v <= 100)?;
+        let ok = self
+            .executor
+            .set_volume(&SetVolumeParams { volume: vol })
+            .await
+            .is_ok();
+        if ok {
+            clear_marker();
+            Some(vol)
+        } else {
+            None
+        }
     }
 
     /// Called on WS disconnect: restore volume immediately so server crash cannot leave speaker muted.
@@ -114,10 +147,14 @@ impl MuteGuard {
             st.saved_volume.take()
         };
         if let Some(vol) = saved {
-            let _ = self
+            if self
                 .executor
                 .set_volume(&SetVolumeParams { volume: vol })
-                .await;
+                .await
+                .is_ok()
+            {
+                clear_marker();
+            }
             let _ = self.expired_tx.send(vol);
         }
     }

@@ -39,6 +39,7 @@
 ### 1. 音箱端 Agent 设计（`packages/speaker-agent`）
 
 #### 1.1 构建与目标平台
+- > **2026-12-08 修订（ADR-005）**：实测 armv7 musl 构建会因 `clock_gettime64`/`statx` 不被 4.9 内核支持而刷爆 syslog 并间接写闪存，**目标三元组改为 `aarch64-unknown-linux-musl`**；日志改为经 WebSocket 上收服务端，以下原文仅作历史记录。
 - **目标三元组待 P0 确认**：内核为 aarch64，但用户态很可能是 32 位 armhf（`open-xiaoai` 的 runtime 文档显示同系列 OH2P 为 aarch64 内核 + armhf glibc 2.25，其 client 以 `armv7-unknown-linux-gnueabihf` 构建）。
   - 首选 `armv7-unknown-linux-musleabihf` 静态链接：与用户态一致，且 32 位二进制 RSS 更小；
   - 若 `file /bin/busybox` 显示用户态为 64 位，再改用 `aarch64-unknown-linux-musl`；

@@ -11,6 +11,9 @@ import { AgentWsAdapter } from './agent-ws-adapter.js';
 import type { DeviceAdapter } from './adapter.js';
 
 const HELLO_TIMEOUT_MS = 5000;
+/** Agent pings every 15s (ADR-002 §1.3); 3 missed pings => dead link (power loss, Wi-Fi drop). */
+export const AGENT_IDLE_TIMEOUT_MS = 45_000;
+const LIVENESS_CHECK_MS = 5_000;
 
 export class DeviceGateway {
   private readonly wss = new WebSocketServer({ noServer: true });
@@ -19,7 +22,8 @@ export class DeviceGateway {
 
   constructor(
     private readonly db: AppDatabase,
-    private readonly log: { info: (m: string) => void; warn: (m: string) => void } = console
+    private readonly log: { info: (m: string) => void; warn: (m: string) => void } = console,
+    private readonly idleTimeoutMs = AGENT_IDLE_TIMEOUT_MS
   ) {
     for (const dev of db.listDevices()) {
       this.ensureAdapter(dev.id);
@@ -70,6 +74,9 @@ export class DeviceGateway {
     const rawIp = req.socket.remoteAddress ?? null;
     const remoteIp = rawIp?.startsWith('::ffff:') ? rawIp.slice(7) : rawIp;
 
+    // TCP-level backstop for half-open links (kernel probes after 30s idle).
+    (socket as import('node:net').Socket).setKeepAlive?.(true, 30_000);
+
     this.wss.handleUpgrade(req, socket, head, (ws) => {
       this.handleConnection(device.id, ws, remoteIp);
     });
@@ -78,6 +85,24 @@ export class DeviceGateway {
   private handleConnection(deviceId: string, ws: WebSocket, remoteIp: string | null): void {
     const adapter = this.ensureAdapter(deviceId);
     let handshakeDone = false;
+
+    // Liveness over the existing long-lived socket: any inbound frame (agent ping, event, res)
+    // refreshes it. Silence beyond the idle timeout means the speaker vanished without a FIN,
+    // so terminate() to flip it offline immediately instead of waiting for TCP to give up.
+    let lastSeen = Date.now();
+    const touch = () => {
+      lastSeen = Date.now();
+    };
+    ws.on('ping', touch);
+    ws.on('pong', touch);
+    const livenessTimer = setInterval(() => {
+      if (Date.now() - lastSeen > this.idleTimeoutMs) {
+        this.log.warn(`[gateway:${deviceId}] no frames for ${this.idleTimeoutMs / 1000}s; dropping dead connection`);
+        clearInterval(livenessTimer);
+        ws.terminate();
+      }
+    }, Math.min(LIVENESS_CHECK_MS, this.idleTimeoutMs));
+    livenessTimer.unref?.();
 
     const helloTimer = setTimeout(() => {
       if (!handshakeDone) {
@@ -91,6 +116,7 @@ export class DeviceGateway {
     }, HELLO_TIMEOUT_MS);
 
     ws.on('message', (data, isBinary) => {
+      touch();
       if (isBinary) return;
       let raw: unknown;
       try {
@@ -148,10 +174,15 @@ export class DeviceGateway {
           proto: PROTOCOL_VERSION,
           serverTime: Date.now(),
         });
+        const reportedIp =
+          typeof msg.localIp === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(msg.localIp) ? msg.localIp : null;
         this.log.info(
-          `[gateway:${deviceId}] agent online (sn=${msg.sn}, model=${msg.model}, rom=${msg.rom}, ip=${remoteIp ?? '-'})`
+          `[gateway:${deviceId}] agent online (sn=${msg.sn}, model=${msg.model}, rom=${msg.rom}, ip=${reportedIp ?? remoteIp ?? '-'}${reportedIp && remoteIp && reportedIp !== remoteIp ? ` via ${remoteIp}` : ''}, agent=v${msg.agentVersion})`
         );
-        adapter.attachSocket(ws, msg.bootId, msg.status, { remoteIp, proto: msg.proto });
+        adapter.attachSocket(ws, msg.bootId, msg.status, {
+          remoteIp: reportedIp ?? remoteIp,
+          proto: msg.proto,
+        });
         return;
       }
 
@@ -164,6 +195,7 @@ export class DeviceGateway {
 
     ws.on('close', () => {
       clearTimeout(helloTimer);
+      clearInterval(livenessTimer);
       if (handshakeDone) {
         adapter.detachSocket(ws);
       }
@@ -171,6 +203,7 @@ export class DeviceGateway {
 
     ws.on('error', () => {
       clearTimeout(helloTimer);
+      clearInterval(livenessTimer);
     });
   }
 

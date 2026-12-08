@@ -31,14 +31,14 @@
    ```
 3. 首次启动若未设置 `ADMIN_PASSWORD`，容器日志会打印随机初始管理员密码。访问 `http://<NAS_IP>:3000` 登录并修改密码。
 4. 在「设备与语音」页添加音箱（如「次卧」「客厅」），获取每台音箱独立的 `token`。
-5. 下载或自行编译音箱端 Rust Agent（LX06 为 32 位 `armhf` 用户态，使用 `armv7-unknown-linux-musleabihf`），然后部署到音箱：
+5. 下载或自行编译音箱端 Rust Agent，然后部署到音箱。**必须使用 `aarch64-unknown-linux-musl`**：LX06 虽是 32 位用户态，但内核为 64 位；32 位 musl 构建会触发内核 4.9 不支持的系统调用，刷爆 syslog 并经固件日志轮转持续写闪存（见 ADR-005）：
    ```bash
    # 如需本地编译（也可直接从 GitHub Actions / Releases 下载产物）
-   ./scripts/build-agent.sh armv7-unknown-linux-musleabihf
+   ./scripts/build-agent.sh aarch64-unknown-linux-musl
 
    ./scripts/deploy-agent.sh \
      --host 192.168.1.50 \
-     --bin dist/agent/xiaoagent-speaker-armv7-unknown-linux-musleabihf \
+     --bin dist/agent/xiaoagent-speaker-aarch64-unknown-linux-musl \
      --server-url ws://192.168.1.100:3000/agent/ws \
      --public-base-url http://192.168.1.100:3000 \
      --token <该音箱的独立token>

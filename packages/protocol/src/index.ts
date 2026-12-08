@@ -51,7 +51,10 @@ export function parseAgentMessage(raw: unknown): AgentToServerMessage | null {
       typeof raw.bootId !== 'string' ||
       raw.bootId.length === 0 ||
       !isNonNegInt(raw.t) ||
-      !isValidDeviceStatus(raw.status)
+      !isValidDeviceStatus(raw.status) ||
+      (raw.localIp !== undefined &&
+        raw.localIp !== null &&
+        (typeof raw.localIp !== 'string' || raw.localIp.length > 64))
     ) {
       return null;
     }
@@ -66,6 +69,16 @@ export function parseAgentMessage(raw: unknown): AgentToServerMessage | null {
     }
     if (raw.event === 'instruction') {
       if (!isObject(raw.data) || typeof raw.data.raw !== 'string') return null;
+      return raw as unknown as EventMessage;
+    }
+    if (raw.event === 'log') {
+      if (
+        !isObject(raw.data) ||
+        (raw.data.level !== 'info' && raw.data.level !== 'warn' && raw.data.level !== 'error') ||
+        typeof raw.data.msg !== 'string'
+      ) {
+        return null;
+      }
       return raw as unknown as EventMessage;
     }
     if (raw.event === 'mute_guard_expired') {

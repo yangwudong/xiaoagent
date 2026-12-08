@@ -4,7 +4,7 @@
 # Usage:
 #   ./scripts/deploy-agent.sh \
 #     --host 192.168.1.50 \
-#     --bin dist/agent/xiaoagent-speaker-armv7-unknown-linux-musleabihf \
+#     --bin dist/agent/xiaoagent-speaker-aarch64-unknown-linux-musl \
 #     --server-url ws://192.168.1.100:3000/agent/ws \
 #     --public-base-url http://192.168.1.100:3000 \
 #     --token <device-token> \
@@ -68,8 +68,14 @@ run_ssh '
   mkdir -p /data/xiaoagent
 '
 
+if ! file "$BIN" 2>/dev/null | grep -q "aarch64"; then
+  echo "Refusing to deploy: $BIN is not an aarch64 binary (32-bit builds spam the kernel log -> flash)." >&2
+  exit 1
+fi
+
 echo "==> 3. Uploading static agent binary & config.json (chmod 0600)..."
-scp $SSH_OPTS "$BIN" "root@$HOST:/data/xiaoagent/agent.new"
+# LX06 dropbear has no sftp-server: force legacy scp protocol.
+scp -O $SSH_OPTS "$BIN" "root@$HOST:/data/xiaoagent/agent.new"
 
 TMP_CFG=$(mktemp)
 trap 'rm -f "$TMP_CFG"' EXIT
@@ -83,7 +89,7 @@ cat > "$TMP_CFG" <<EOF
   "log_file": "/tmp/xiaoagent.log"
 }
 EOF
-scp $SSH_OPTS "$TMP_CFG" "root@$HOST:/data/xiaoagent/config.json"
+scp -O $SSH_OPTS "$TMP_CFG" "root@$HOST:/data/xiaoagent/config.json"
 
 echo "==> 4. Installing supervise /data/init.sh (waits on wlan0 IPv4, logs to /tmp, cleans open-xiaoai)..."
 run_ssh '
@@ -99,7 +105,6 @@ run_ssh '
   cat > /data/xiaoagent/supervise.sh << "SUPER"
 #!/bin/sh
 # xiaoagent-supervise
-LOG="/tmp/xiaoagent.log"
 
 # Wait up to 60s for wlan0 IPv4 (no external baidu.com ping!)
 i=0
@@ -111,8 +116,10 @@ while [ $i -lt 60 ]; do
   i=$((i + 1))
 done
 
+# Agent keeps logs in RAM and ships them to the server; stdio is discarded so nothing
+# accumulates on disk (kill -USR1 <pid> dumps the RAM ring to /tmp/xiaoagent.log).
 while true; do
-  /data/xiaoagent/agent /data/xiaoagent/config.json >> "$LOG" 2>&1
+  /data/xiaoagent/agent /data/xiaoagent/config.json >/dev/null 2>&1
   sleep 3
 done
 SUPER
@@ -129,7 +136,6 @@ INIT
   nohup /data/xiaoagent/supervise.sh >/dev/null 2>&1 &
   sleep 2
   ps | grep xiaoagent | grep -v grep
-  tail -n 10 /tmp/xiaoagent.log 2>/dev/null || true
 '
 
 # Optional SSH hardening: ALWAYS verify key login works BEFORE disabling password auth (ADR-002 §1.2)
@@ -167,5 +173,9 @@ if [[ -n "$SSH_PUBKEY" ]]; then
     echo "WARNING: Public-key login check failed! Refusing to disable password auth to avoid lockout." >&2
   fi
 fi
+
+echo "==> Checking kernel log for unsupported-syscall spam from the agent (must be 0)..."
+sleep 5
+run_ssh 'P=$(ps | grep "/data/xiaoagent/agent" | grep -v grep | awk "{print \$1}" | head -1); echo "agent pid=$P, kernel dumps: $(grep -cE "agent\[$P\]: syscall|PID: $P " /var/log/messages)"'
 
 echo "==> Deployment complete! Verify device online status in Web UI or $PUBLIC_BASE_URL/healthz"

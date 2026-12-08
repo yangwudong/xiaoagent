@@ -8,7 +8,7 @@ use xiaoagent_speaker::log_ring;
 use xiaoagent_speaker::mute_guard::MuteGuard;
 use xiaoagent_speaker::ubus_listener::run_ubus_listener;
 use xiaoagent_speaker::ws_client::{generate_boot_id, run_ws_loop, EventChannels, AGENT_VERSION};
-use xiaoagent_speaker::{agent_err, agent_info};
+use xiaoagent_speaker::{agent_err, agent_info, agent_warn};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
@@ -39,11 +39,27 @@ async fn main() {
     );
 
     let executor = Executor::from_config(&cfg);
+    let (log_tx, log_rx) = mpsc::unbounded_channel();
+    log_ring::set_notifier(log_tx);
     let (play_status_tx, play_status_rx) = mpsc::unbounded_channel();
     let (instruction_tx, instruction_rx) = mpsc::unbounded_channel();
     let (mute_expired_tx, mute_expired_rx) = mpsc::unbounded_channel();
 
     let mute_guard = MuteGuard::new(executor.clone(), cfg.default_mute_guard_ms, mute_expired_tx);
+    if let Some(vol) = mute_guard.recover_after_crash().await {
+        agent_warn!("previous agent exited while muted; restored volume to {}", vol);
+    }
+
+    // `kill -USR1 <pid>` dumps the in-RAM log ring to the tmpfs log file for on-device debugging.
+    #[cfg(unix)]
+    tokio::spawn(async {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut s) = signal(SignalKind::user_defined1()) {
+            while s.recv().await.is_some() {
+                log_ring::dump_to_file();
+            }
+        }
+    });
 
     // Spawn event-driven ubus listener (zero polling)
     let ubus_exec = executor.clone();
@@ -71,6 +87,7 @@ async fn main() {
                 play_status_rx,
                 instruction_rx,
                 mute_expired_rx,
+                log_rx,
             },
         ) => {}
         _ = wait_shutdown_signal() => {

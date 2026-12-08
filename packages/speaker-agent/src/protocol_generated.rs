@@ -63,6 +63,12 @@ pub struct MuteGuardExpiredData {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentLogData {
+    pub level: String,
+    pub msg: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayMusicParams {
     #[serde(rename = "audioId")]
     pub audio_id: String,
@@ -123,6 +129,8 @@ pub struct HelloMessage {
     pub boot_id: String,
     pub t: u64,
     pub status: DeviceStatus,
+    #[serde(rename = "localIp")]
+    pub local_ip: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -157,6 +165,8 @@ pub enum EventPayload {
     Instruction(InstructionEventData),
     #[serde(rename = "mute_guard_expired")]
     MuteGuardExpired(MuteGuardExpiredData),
+    #[serde(rename = "log")]
+    Log(AgentLogData),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -50,7 +50,12 @@
         "agentVersion": { "type": "string", "minLength": 1, "maxLength": 32 },
         "bootId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "t": { "type": "integer", "minimum": 0 },
-        "status": { "$ref": "#/$defs/DeviceStatus" }
+        "status": { "$ref": "#/$defs/DeviceStatus" },
+        "localIp": {
+          "type": ["string", "null"],
+          "maxLength": 64,
+          "description": "Speaker's own wlan0 IPv4 (optional; server falls back to the TCP remote address)."
+        }
       }
     },
     "WelcomeMessage": {
@@ -83,6 +88,15 @@
       "required": ["restoredVolume"],
       "properties": {
         "restoredVolume": { "type": "integer", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "AgentLogData": {
+      "type": "object",
+      "required": ["level", "msg"],
+      "description": "Agent log line shipped over the WebSocket so the speaker never persists logs to flash.",
+      "properties": {
+        "level": { "type": "string", "enum": ["info", "warn", "error"] },
+        "msg": { "type": "string", "maxLength": 1024 }
       }
     },
     "EventMessage": {
@@ -118,6 +132,17 @@
             "t": { "type": "integer", "minimum": 0 },
             "event": { "const": "mute_guard_expired" },
             "data": { "$ref": "#/$defs/MuteGuardExpiredData" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "seq", "t", "event", "data"],
+          "properties": {
+            "type": { "const": "event" },
+            "seq": { "type": "integer", "minimum": 0 },
+            "t": { "type": "integer", "minimum": 0 },
+            "event": { "const": "log" },
+            "data": { "$ref": "#/$defs/AgentLogData" }
           }
         }
       ]

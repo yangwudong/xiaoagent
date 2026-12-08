@@ -33,6 +33,7 @@ export interface HelloMessage {
   bootId: string;
   t: number;
   status: DeviceStatus;
+  localIp?: string | null;
 }
 
 export interface WelcomeMessage {
@@ -55,10 +56,16 @@ export interface MuteGuardExpiredData {
   restoredVolume: number;
 }
 
+export interface AgentLogData {
+  level: "info" | "warn" | "error";
+  msg: string;
+}
+
 export type EventMessage =
   | { type: "event"; seq: number; t: number; event: "play_status"; data: DeviceStatus }
   | { type: "event"; seq: number; t: number; event: "instruction"; data: InstructionEventData }
   | { type: "event"; seq: number; t: number; event: "mute_guard_expired"; data: MuteGuardExpiredData }
+  | { type: "event"; seq: number; t: number; event: "log"; data: AgentLogData }
 ;
 
 export interface PlayMusicParams {

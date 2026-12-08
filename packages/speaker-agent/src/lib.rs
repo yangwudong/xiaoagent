@@ -19,7 +19,7 @@ mod tests {
         PROTOCOL_VERSION,
     };
     use crate::ubus_listener::{parse_ubus_play_status_line, StatusCoalescer};
-    use crate::ws_client::next_backoff_ms;
+    use crate::ws_client::{next_backoff_ms, parse_ipv4_from_ip_addr};
     use serde_json::json;
     use std::time::{Duration, Instant};
 
@@ -94,6 +94,7 @@ mod tests {
                 volume: Some(18),
                 ..Default::default()
             },
+            local_ip: Some("10.20.30.208".into()),
         });
         let v: serde_json::Value = serde_json::to_value(&hello).unwrap();
         assert_eq!(v["type"], "hello");
@@ -102,6 +103,7 @@ mod tests {
         assert_eq!(v["bootId"], "boot-abc");
         assert_eq!(v["status"]["status"], 0);
         assert_eq!(v["status"]["volume"], 18);
+        assert_eq!(v["localIp"], "10.20.30.208");
 
         let ev = AgentToServerMessage::Event(EventMessage {
             seq: 5,
@@ -231,5 +233,37 @@ mod tests {
             let ms = next_backoff_ms(attempt, 12345);
             assert!(ms >= 800 && ms <= 12_000, "attempt={} ms={}", attempt, ms);
         }
+    }
+
+    #[test]
+    fn parses_wlan0_ipv4_from_ip_addr_output() {
+        let out = "3: wlan0    inet 10.20.30.208/24 brd 10.20.30.255 scope global wlan0\\       valid_lft forever preferred_lft forever\n";
+        assert_eq!(parse_ipv4_from_ip_addr(out).as_deref(), Some("10.20.30.208"));
+        assert_eq!(parse_ipv4_from_ip_addr(""), None);
+        assert_eq!(parse_ipv4_from_ip_addr("inet 999.1.1.1/24"), None);
+    }
+
+    #[test]
+    fn log_event_serializes_matching_schema() {
+        use crate::protocol_generated::AgentLogData;
+        let ev = AgentToServerMessage::Event(EventMessage {
+            seq: 3,
+            t: 10,
+            payload: EventPayload::Log(AgentLogData {
+                level: "warn".into(),
+                msg: "pong timeout".into(),
+            }),
+        });
+        let v: serde_json::Value = serde_json::to_value(&ev).unwrap();
+        assert_eq!(v["event"], "log");
+        assert_eq!(v["data"]["level"], "warn");
+        assert_eq!(v["data"]["msg"], "pong timeout");
+    }
+
+    #[test]
+    fn backoff_grows_then_caps() {
+        let seed = 0;
+        assert!(next_backoff_ms(0, seed) < next_backoff_ms(3, seed));
+        assert_eq!(next_backoff_ms(4, seed), next_backoff_ms(20, seed));
     }
 }

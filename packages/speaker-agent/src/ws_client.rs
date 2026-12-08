@@ -1,8 +1,9 @@
 use crate::config::AgentConfig;
 use crate::executor::{DeviceIdentity, Executor};
 use crate::mute_guard::MuteGuard;
+use crate::log_ring;
 use crate::protocol_generated::{
-    AgentToServerMessage, DeviceStatus, EventMessage, EventPayload, HelloMessage,
+    AgentLogData, AgentToServerMessage, DeviceStatus, EventMessage, EventPayload, HelloMessage,
     InstructionEventData, MuteGuardExpiredData, ReqMessage, ResMessage, RpcCommand,
     ServerToAgentMessage, PROTOCOL_VERSION,
 };
@@ -21,6 +22,63 @@ pub struct EventChannels {
     pub play_status_rx: mpsc::UnboundedReceiver<DeviceStatus>,
     pub instruction_rx: mpsc::UnboundedReceiver<String>,
     pub mute_expired_rx: mpsc::UnboundedReceiver<u8>,
+    /// Woken by `log_ring` whenever a line is queued for the server.
+    pub log_rx: mpsc::UnboundedReceiver<()>,
+}
+
+/// A connection must survive this long before the reconnect backoff resets, so a server that
+/// accepts and then immediately rejects (e.g. SN mismatch) cannot cause a 1 Hz reconnect storm.
+const STABLE_CONNECTION: Duration = Duration::from_secs(30);
+
+/// Reads the first IPv4 of `wlan0` via `ip -4 -o addr show wlan0` (once per connection).
+pub async fn read_wlan0_ipv4() -> Option<String> {
+    let out = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::process::Command::new("ip")
+            .args(["-4", "-o", "addr", "show", "wlan0"])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    parse_ipv4_from_ip_addr(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Extracts "10.20.30.208" from `... inet 10.20.30.208/24 brd ...`.
+pub fn parse_ipv4_from_ip_addr(text: &str) -> Option<String> {
+    let mut it = text.split_whitespace();
+    while let Some(tok) = it.next() {
+        if tok == "inet" {
+            let addr = it.next()?.split('/').next()?;
+            let parts: Vec<&str> = addr.split('.').collect();
+            if parts.len() == 4 && parts.iter().all(|p| p.parse::<u8>().is_ok()) {
+                return Some(addr.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn set_tcp_keepalive(stream: &tokio::net::TcpStream) {
+    // SO_KEEPALIVE backstop for half-open links; idle/interval use kernel defaults on LX06.
+    use std::os::unix::io::AsRawFd;
+    const SOL_SOCKET: i32 = 1;
+    const SO_KEEPALIVE: i32 = 9;
+    extern "C" {
+        fn setsockopt(fd: i32, level: i32, name: i32, val: *const core::ffi::c_void, len: u32) -> i32;
+    }
+    let one: i32 = 1;
+    // SAFETY: valid fd owned by `stream`, pointer to a live i32 with matching length.
+    unsafe {
+        setsockopt(
+            stream.as_raw_fd(),
+            SOL_SOCKET,
+            SO_KEEPALIVE,
+            &one as *const i32 as *const core::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
 }
 
 pub fn generate_boot_id() -> String {
@@ -73,24 +131,28 @@ pub async fn run_ws_loop(
             req.headers_mut().insert("Authorization", hv);
         }
 
-        agent_info!("connecting to {}", cfg.server_url);
         let ws_stream = match tokio_tungstenite::connect_async(req).await {
             Ok((stream, _)) => {
-                attempt = 0;
-                agent_info!("connected to server");
+                if let tokio_tungstenite::MaybeTlsStream::Plain(ref tcp) = stream.get_ref() {
+                    set_tcp_keepalive(tcp);
+                }
                 stream
             }
             Err(e) => {
                 let seed = start_instant.elapsed().as_nanos() as u64;
                 let delay = next_backoff_ms(attempt, seed);
                 attempt = attempt.saturating_add(1);
-                agent_warn!("connect failed: {}; retrying in {}ms", e, delay);
+                // Only the first failure of an outage is logged, so a long NAS outage stays quiet.
+                if attempt == 1 {
+                    agent_warn!("connect to {} failed: {}; retrying with backoff", cfg.server_url, e);
+                }
                 // Drain events while offline (ADR-002 §2.3: no offline event queue)
                 drain_offline_events(&mut channels);
                 tokio::time::sleep(Duration::from_millis(delay)).await;
                 continue;
             }
         };
+        let connected_at = Instant::now();
 
         let (mut ws_tx, mut ws_rx) = ws_stream.split();
 
@@ -98,6 +160,7 @@ pub async fn run_ws_loop(
         drain_offline_events(&mut channels);
 
         let initial_status = executor.get_status().await.unwrap_or_default();
+        let local_ip = read_wlan0_ipv4().await;
         let hello = AgentToServerMessage::Hello(HelloMessage {
             proto: PROTOCOL_VERSION,
             sn: identity.sn.clone(),
@@ -107,6 +170,7 @@ pub async fn run_ws_loop(
             boot_id: boot_id.clone(),
             t: start_instant.elapsed().as_millis() as u64,
             status: initial_status,
+            local_ip,
         });
 
         if let Ok(txt) = serde_json::to_string(&hello) {
@@ -164,6 +228,20 @@ pub async fn run_ws_loop(
                         let _ = out_tx.send(Message::Text(txt.into()));
                     }
                 }
+                Some(()) = channels.log_rx.recv() => {
+                    while channels.log_rx.try_recv().is_ok() {}
+                    for (level, msg) in log_ring::take_pending() {
+                        seq += 1;
+                        let ev = AgentToServerMessage::Event(EventMessage {
+                            seq,
+                            t: start_instant.elapsed().as_millis() as u64,
+                            payload: EventPayload::Log(AgentLogData { level, msg }),
+                        });
+                        if let Ok(txt) = serde_json::to_string(&ev) {
+                            let _ = out_tx.send(Message::Text(txt.into()));
+                        }
+                    }
+                }
                 _ = ping_interval.tick() => {
                     if last_pong.elapsed() > Duration::from_secs(45) {
                         agent_warn!("pong timeout (>45s); reconnecting");
@@ -177,7 +255,12 @@ pub async fn run_ws_loop(
                             last_pong = Instant::now();
                             match serde_json::from_str::<ServerToAgentMessage>(&text) {
                                 Ok(ServerToAgentMessage::Welcome(w)) => {
-                                    agent_info!("welcome received (proto={}, serverTime={})", w.proto, w.server_time);
+                                    agent_info!(
+                                        "connected (proto={}, agent v{}, reconnect attempts={})",
+                                        w.proto, AGENT_VERSION, attempt
+                                    );
+                                    // Flush anything logged while offline (e.g. the connect failure).
+                                    log_ring::kick();
                                 }
                                 Ok(ServerToAgentMessage::Error(e)) => {
                                     agent_err!("server protocol error [{}]: {}", e.code, e.message);
@@ -222,7 +305,14 @@ pub async fn run_ws_loop(
 
         // Critical safety guarantee: never leave speaker muted on disconnect!
         mute_guard.on_disconnect().await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        if connected_at.elapsed() >= STABLE_CONNECTION {
+            attempt = 0;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        } else {
+            let delay = next_backoff_ms(attempt, start_instant.elapsed().as_nanos() as u64);
+            attempt = attempt.saturating_add(1);
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
     }
 }
 
@@ -230,6 +320,8 @@ fn drain_offline_events(channels: &mut EventChannels) {
     while channels.play_status_rx.try_recv().is_ok() {}
     while channels.instruction_rx.try_recv().is_ok() {}
     while channels.mute_expired_rx.try_recv().is_ok() {}
+    // Log lines are NOT dropped: they stay queued (bounded) in log_ring until reconnect.
+    while channels.log_rx.try_recv().is_ok() {}
 }
 
 pub async fn handle_rpc(

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Cross-compiles packages/speaker-agent as a minimal static musl binary for LX06.
 # Usage:
-#   ./scripts/build-agent.sh [armv7-unknown-linux-musleabihf | aarch64-unknown-linux-musl]
+#   ./scripts/build-agent.sh [aarch64-unknown-linux-musl]
+# LX06: always aarch64 (64-bit kernel). 32-bit builds spam the kernel log -> flash wear (ADR-005).
 set -euo pipefail
 
-TARGET="${1:-armv7-unknown-linux-musleabihf}"
+TARGET="${1:-aarch64-unknown-linux-musl}"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 AGENT_DIR="$REPO_ROOT/packages/speaker-agent"
 OUT_DIR="$REPO_ROOT/dist/agent"

@@ -200,6 +200,7 @@ function generateRust() {
     'ProtocolError',
     'InstructionEventData',
     'MuteGuardExpiredData',
+    'AgentLogData',
     'PlayMusicParams',
     'PlayOpParams',
     'SetLoopParams',

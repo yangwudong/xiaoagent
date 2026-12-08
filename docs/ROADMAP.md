@@ -20,14 +20,15 @@
   - 纯函数 `reducePlayer`、`1 -> 1` 切歌 `getStatus()` 主动起播确认、`streamReadToEnd` 已播时长校验、5 秒 WS 实时进度同步。
 - **Web 管理端**（`packages/web`，Vue 3 + Vite + Tailwind）：
   - 音箱控制台（实时进度条拖动、悬停诊断浮层、独立队列与播放模式）、搜索页（官方品牌色平台标签、筛选胶囊、专辑封面、双击直播）、音源管理、歌单/历史、设备与自定义语音规则、系统设置。
-- **CI / CD**：GitHub Actions 自动跑 Node 26 + Rust 测试、推送 `ghcr.io/yangwudong/xiaoagent:latest`（`linux/amd64`）、交叉编译 `armv7` / `aarch64` Rust Agent；`main` 分支保护已开启。
+- **CI / CD**：GitHub Actions 自动跑 Node 26 + Rust 测试、推送 `ghcr.io/yangwudong/xiaoagent:latest`（`linux/amd64`）、交叉编译 `aarch64` Rust Agent（ADR-005：32 位构建会经内核日志磨损闪存，已弃用）；`main` 分支保护已开启。
 
 ## 后续 TODO 与演进规划
 
 ### 短期优化（一期收尾）
-- [ ] **Rust Agent 上报真实局域网 IP**：在 `hello` 消息中新增可选字段 `localIp`（读取 `wlan0` IPv4），解决容器 bridge 模式下诊断浮层显示网桥网关 IP 的问题（需同步更新 `packages/protocol/schema/protocol.schema.json` 并重新交叉编译 Agent）。
+- [x] **Rust Agent 上报真实局域网 IP**：`hello.localIp`（`wlan0` IPv4），诊断浮层优先展示（ADR-005）。
+- [x] **Agent 闪存零写入 + 日志上收服务端 + 长连接双向保活 + inotify 自愈**（ADR-005，Agent v0.2.0）。
 - [ ] **音箱端多音箱实机接入**：完成所有目标 LX06 设备的纯净 SSH 固件刷写与 Agent 部署。
-- [ ] **Rust Agent 细节打磨**：升级 `AsyncFd::new` 消除 `tokio` 弃用编译警告。
+- [x] **Rust Agent 细节打磨**：改用 `AsyncFd::register_with_interest` 消除 `tokio` 弃用警告。
 
 ### 二期：本地曲库 + 有声书 / 评书 / 播客 + 全屋播报
 - [ ] **本地曲库与 ID3 刮削索引**：只读挂载本地音乐目录，提取 ID3/FLAC 元数据并结合在线平台补全标签建索引，支持配置「本地优先 / 网络优先」混合搜索与播放。
