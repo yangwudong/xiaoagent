@@ -18,6 +18,7 @@ import { AuthService, parseCookieHeader, SESSION_COOKIE_NAME } from './auth/inde
 import type { ServerConfig } from './config.js';
 import { AppDatabase } from './db/index.js';
 import { DeviceGateway } from './device/gateway.js';
+import { createLogger, type Logger } from './logger.js';
 import { PlayerManager } from './player/manager.js';
 import { CircuitBreakerManager } from './resolver/circuit-breaker.js';
 import { MusicResolver } from './resolver/index.js';
@@ -27,6 +28,7 @@ import { StreamProxy } from './stream/proxy.js';
 
 export interface AppContext {
   app: FastifyInstance;
+  logger: Logger;
   db: AppDatabase;
   auth: AuthService;
   gateway: DeviceGateway;
@@ -43,6 +45,7 @@ export async function buildApp(
   config: ServerConfig,
   opts: { dbPath?: string; startSources?: boolean; logger?: boolean } = {}
 ): Promise<AppContext> {
+  const logger = createLogger({ enabled: opts.logger ?? false });
   const dbPath = opts.dbPath ?? path.join(config.dataDir, 'xiaoagent.db');
   const db = new AppDatabase(dbPath);
   const auth = new AuthService(db);
@@ -86,13 +89,32 @@ export async function buildApp(
   });
 
   const app = Fastify({
-    logger: opts.logger ?? false,
+    logger: false,
     bodyLimit: 12 * 1024 * 1024, // 12MB for .alix uploads
   });
 
+  app.addHook('onResponse', async (req, reply) => {
+    const urlPath = req.url.split('?')[0];
+    const ms = reply.elapsedTime.toFixed(1);
+    const line = `${req.method} ${urlPath} ${reply.statusCode} ${ms}ms`;
+    if (urlPath === '/healthz') {
+      logger.debug('http', line);
+    } else if (reply.statusCode >= 500) {
+      logger.error('http', line);
+    } else if (reply.statusCode >= 400) {
+      logger.warn('http', line);
+    } else {
+      logger.info('http', line);
+    }
+  });
+
+  app.addHook('onError', async (req, _reply, err) => {
+    logger.error('http', `${req.method} ${req.url}: ${err.message}`);
+  });
+
   const log = {
-    info: (m: string) => app.log.info(m),
-    warn: (m: string) => app.log.warn(m),
+    info: (m: string) => logger.info('gateway', m),
+    warn: (m: string) => logger.warn('gateway', m),
   };
 
   const gateway = new DeviceGateway(db, log);
@@ -124,9 +146,14 @@ export async function buildApp(
     broadcastWeb({ type: 'player_update', deviceId, player });
   });
   playerManager.onVoiceLog((voiceLog) => {
+    logger.info(
+      'voice',
+      `[${voiceLog.deviceName}] "${voiceLog.rawText}" -> ${voiceLog.matchedIntent ? `${voiceLog.matchedIntent}(${voiceLog.arg ?? ''})` : 'pass-through'}`
+    );
     broadcastWeb({ type: 'voice_log', log: voiceLog });
   });
   sourceHost.onSourceChange((source) => {
+    logger.info('source', `${source.name} (${source.type}) health=${source.health}${source.lastError ? ` err=${source.lastError}` : ''}`);
     broadcastWeb({ type: 'source_update', source });
   });
 
@@ -745,6 +772,7 @@ export async function buildApp(
 
   return {
     app,
+    logger,
     db,
     auth,
     gateway,

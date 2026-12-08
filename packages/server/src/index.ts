@@ -28,15 +28,17 @@ async function main() {
   }
 
   await ctx.app.listen({ host: config.host, port: config.port });
-  console.log(
-    `xiaoagent listening on http://${config.host}:${config.port} (PUBLIC_BASE_URL=${config.publicBaseUrl})`
+  ctx.logger.info(
+    'server',
+    `XiaoAgent listening on http://${config.host}:${config.port} (PUBLIC_BASE_URL=${config.publicBaseUrl})`
   );
 
-  const onSignal = () => {
+  const onSignal = (sig: string) => {
+    ctx.logger.info('server', `Received ${sig}, shutting down gracefully...`);
     void ctx.shutdown().finally(() => process.exit(0));
   };
-  process.on('SIGINT', onSignal);
-  process.on('SIGTERM', onSignal);
+  process.on('SIGINT', () => onSignal('SIGINT'));
+  process.on('SIGTERM', () => onSignal('SIGTERM'));
 }
 
 main().catch((err) => {
