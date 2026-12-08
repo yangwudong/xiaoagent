@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import type { SourceSummary, SourceTestReport } from '@xiaoagent/shared';
-import { api } from '../api';
+import { api, platformLabel } from '../api';
 
 defineProps<{
   sources: SourceSummary[];
@@ -289,7 +289,7 @@ async function deleteSource(id: string) {
                 :key="plat"
                 class="rounded bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300"
               >
-                {{ plat }}: {{ cap.qualitys.join('/') || cap.actions.join(',') }}
+                {{ platformLabel(String(plat)) }}: {{ cap.qualitys.join('/') || cap.actions.join(',') }}
               </span>
             </div>
           </div>
@@ -352,7 +352,7 @@ async function deleteSource(id: string) {
               :class="p.ok ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'"
               :title="p.error || `${p.trackTitle ?? ''} HTTP ${p.httpStatus ?? '-'}`"
             >
-              {{ p.platform }} {{ p.ok ? `✓ ${p.latencyMs}ms (${p.quality})` : `✗ ${p.error}` }}
+              {{ platformLabel(p.platform) }} {{ p.ok ? `✓ ${p.latencyMs}ms (${p.quality})` : `✗ ${p.error}` }}
             </span>
           </div>
         </div>

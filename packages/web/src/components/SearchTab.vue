@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
 import type { DeviceWithPlayer, PlaylistSummary, TrackCandidate } from '@xiaoagent/shared';
-import { api, formatMs } from '../api';
+import { api, formatMs, platformLabel } from '../api';
 
 const props = defineProps<{
   devices: DeviceWithPlayer[];
@@ -128,7 +128,13 @@ async function addToPlaylist(track: TrackCandidate) {
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-800/70">
-          <tr v-for="item in results" :key="`${item.track.platform}-${item.track.id}`" class="hover:bg-slate-800/40">
+          <tr
+            v-for="item in results"
+            :key="`${item.track.platform}-${item.track.id}`"
+            title="双击直接播放"
+            class="cursor-pointer select-none hover:bg-slate-800/50"
+            @dblclick="playTrack(item.track)"
+          >
             <td class="px-4 py-2.5">
               <div class="font-medium text-white">{{ item.track.title }}</div>
               <div class="text-xs text-slate-400">
@@ -136,9 +142,9 @@ async function addToPlaylist(track: TrackCandidate) {
                 <span v-if="item.track.album"> · {{ item.track.album }}</span>
               </div>
             </td>
-            <td class="px-3 py-2.5">
-              <span class="rounded bg-slate-800 px-2 py-0.5 text-xs uppercase text-indigo-300">
-                {{ item.track.platform }}
+            <td class="px-3 py-2.5 whitespace-nowrap">
+              <span class="rounded bg-slate-800 px-2 py-0.5 text-xs text-indigo-300">
+                {{ platformLabel(item.track.platform) }}
               </span>
             </td>
             <td class="px-3 py-2.5 text-xs text-slate-400">
@@ -147,7 +153,7 @@ async function addToPlaylist(track: TrackCandidate) {
             <td class="px-3 py-2.5 text-xs text-slate-400">
               {{ item.track.qualities.join(', ') }}
             </td>
-            <td class="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
+            <td class="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap" @dblclick.stop>
               <button
                 class="rounded bg-indigo-600 px-2.5 py-1 text-xs text-white hover:bg-indigo-500"
                 @click="playTrack(item.track)"
