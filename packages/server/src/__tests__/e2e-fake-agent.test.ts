@@ -188,14 +188,15 @@ send(EVENT_NAMES.inited, {
       agentBedroom.receivedCommands.some((c) => c.cmd === 'play_op' && c.params.action === 'pause')
     ).toBe(true);
 
-    // 9. Non-music utterance on living room -> ignored (zero commands sent)
-    const livingCmdsBefore = agentLiving.receivedCommands.length;
+    // 9. Non-music utterance on living room -> ignored (zero control/playback commands sent)
+    const nonProbeCmds = () => agentLiving.receivedCommands.filter((c) => c.cmd !== 'get_status').length;
+    const livingCmdsBefore = nonProbeCmds();
     agentLiving.emitInstruction({
       header: { dialog_id: 'd-w', id: 'i-w1', namespace: 'SpeechRecognizer', name: 'RecognizeResult' },
       payload: { is_final: true, results: [{ text: '今天天气怎么样' }] },
     });
     await new Promise((r) => setTimeout(r, 100));
-    expect(agentLiving.receivedCommands.length).toBe(livingCmdsBefore);
+    expect(nonProbeCmds()).toBe(livingCmdsBefore);
 
     await agentBedroom.disconnect();
     await agentLiving.disconnect();

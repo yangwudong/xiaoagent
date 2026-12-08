@@ -55,6 +55,7 @@ export class SpeakerSession {
   private confirmPlayTimer: NodeJS.Timeout | null = null;
   private watchdogTimer: NodeJS.Timeout | null = null;
   private progressSyncTimer: NodeJS.Timeout | null = null;
+  private initialPingTimer: NodeJS.Timeout | null = null;
   private preemptedTimer: NodeJS.Timeout | null = null;
   private protectionTimer: NodeJS.Timeout | null = null;
   private prefetchTimer: NodeJS.Timeout | null = null;
@@ -138,6 +139,7 @@ export class SpeakerSession {
     if (this.confirmPlayTimer) clearTimeout(this.confirmPlayTimer);
     if (this.watchdogTimer) clearInterval(this.watchdogTimer);
     if (this.progressSyncTimer) clearInterval(this.progressSyncTimer);
+    if (this.initialPingTimer) clearTimeout(this.initialPingTimer);
     if (this.preemptedTimer) clearTimeout(this.preemptedTimer);
     if (this.protectionTimer) clearTimeout(this.protectionTimer);
     if (this.prefetchTimer) clearTimeout(this.prefetchTimer);
@@ -145,6 +147,7 @@ export class SpeakerSession {
     this.confirmPlayTimer = null;
     this.watchdogTimer = null;
     this.progressSyncTimer = null;
+    this.initialPingTimer = null;
     this.preemptedTimer = null;
     this.protectionTimer = null;
     this.prefetchTimer = null;
@@ -158,7 +161,9 @@ export class SpeakerSession {
         if (connState === 'online' && snapshot) {
           void this.enqueue(() => this.dispatch({ type: 'AGENT_ONLINE', snapshot, now: Date.now() }));
           // Measure initial RTT right after hello so the home UI shows real latency immediately
-          setTimeout(() => {
+          if (this.initialPingTimer) clearTimeout(this.initialPingTimer);
+          this.initialPingTimer = setTimeout(() => {
+            this.initialPingTimer = null;
             if (this.deps.adapter.isOnline()) {
               void this.ping().catch(() => {});
             }
