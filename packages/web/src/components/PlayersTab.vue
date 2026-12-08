@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, ref } from 'vue';
 import {
   Activity,
+  AudioWaveform,
   ChevronDown,
   CircleExclamationPoint,
   Heart,
@@ -31,9 +32,10 @@ import {
   formatUptime,
 } from '../api';
 import { confirmDialog } from '../confirm';
-import { LOOP_META, LOOP_ORDER, PHASE_META, rangePct } from '../ui';
+import { loadPref, LOOP_META, LOOP_ORDER, PHASE_META, rangePct, savePref } from '../ui';
 import CoverArt from './ui/CoverArt.vue';
 import EqBars from './ui/EqBars.vue';
+import SpectrumBars from './ui/SpectrumBars.vue';
 import PlatformBadge from './ui/PlatformBadge.vue';
 
 defineProps<{
@@ -65,6 +67,12 @@ const draggingPos = ref<Record<string, number | undefined>>({});
 const draggingVol = ref<Record<string, number | undefined>>({});
 const premuteVol = ref<Record<string, number>>({});
 const nowMs = ref(Date.now());
+const showSpectrum = ref(loadPref<boolean>('players.spectrum', true));
+
+function toggleSpectrum() {
+  showSpectrum.value = !showSpectrum.value;
+  savePref('players.spectrum', showSpectrum.value);
+}
 
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 onMounted(() => {
@@ -382,7 +390,17 @@ async function favoriteCurrent(dev: DeviceWithPlayer) {
                 </div>
               </div>
               <button
-                class="btn-icon shrink-0 text-slate-400 hover:text-pink-400"
+                class="btn-icon shrink-0"
+                :class="showSpectrum ? 'text-brand-300' : 'text-slate-500'"
+                :data-tip="showSpectrum ? '隐藏频谱' : '显示频谱'"
+                :aria-label="showSpectrum ? '隐藏频谱' : '显示频谱'"
+                :aria-pressed="showSpectrum"
+                @click="toggleSpectrum"
+              >
+                <AudioWaveform />
+              </button>
+              <button
+                class="btn-icon -ml-2 shrink-0 text-slate-400 hover:text-pink-400"
                 data-tip="收藏当前歌曲"
                 aria-label="收藏当前歌曲"
                 @click="favoriteCurrent(dev)"
@@ -391,7 +409,14 @@ async function favoriteCurrent(dev: DeviceWithPlayer) {
               </button>
             </div>
 
-            <div class="mt-3.5">
+            <SpectrumBars
+              v-if="showSpectrum"
+              :device-id="dev.id"
+              :player="dev.player"
+              class="mt-3 h-14"
+            />
+
+            <div class="mt-3">
               <input
                 type="range"
                 class="range"

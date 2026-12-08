@@ -197,6 +197,39 @@ export class StreamProxy {
     return rec;
   }
 
+  /** Latest live token for a device+audioId (used by spectrum analysis; never exposed to browsers). */
+  findByAudio(deviceId: string, audioId: string): StreamTokenRecord | undefined {
+    let found: StreamTokenRecord | undefined;
+    for (const rec of this.tokens.values()) {
+      if (rec.deviceId !== deviceId || rec.audioId !== audioId) continue;
+      if (rec.invalidated || Date.now() > rec.expiresAt) continue;
+      if (!found || rec.createdAt > found.createdAt) found = rec;
+    }
+    return found;
+  }
+
+  /**
+   * Opens the audio for out-of-band analysis: reuses the materialized cache file when present,
+   * otherwise a fresh SSRF-checked upstream GET (does not count toward served bytes / read-to-end).
+   */
+  async openForAnalysis(
+    rec: StreamTokenRecord
+  ): Promise<{ kind: 'file'; filePath: string } | { kind: 'stream'; body: ReadableStream<Uint8Array> }> {
+    if (rec.cachedFile) return { kind: 'file', filePath: rec.cachedFile.filePath };
+    if (rec.localFilePath) return { kind: 'file', filePath: rec.localFilePath };
+    if (!rec.stream) throw new Error('no upstream stream');
+    const url = await assertOutboundUrlAllowed(rec.stream.url, this.deps.allowPrivateNetwork());
+    const res = await fetch(url, {
+      headers: { 'User-Agent': DEFAULT_UA, ...(rec.stream.headers ?? {}) },
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!res.ok || !res.body) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(`upstream returned HTTP ${res.status}`);
+    }
+    return { kind: 'stream', body: res.body as ReadableStream<Uint8Array> };
+  }
+
   hasReadToEnd(audioId: string): boolean {
     for (const rec of this.tokens.values()) {
       if (rec.audioId === audioId && rec.readToEndEmitted) return true;

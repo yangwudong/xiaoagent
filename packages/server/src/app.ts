@@ -23,6 +23,7 @@ import { PlayerManager } from './player/manager.js';
 import { CircuitBreakerManager } from './resolver/circuit-breaker.js';
 import { MusicResolver } from './resolver/index.js';
 import { CoverResolver } from './resolver/cover.js';
+import { SpectrumAnalyzer } from './stream/spectrum.js';
 import { SourceHost } from './sources/host.js';
 import { AudioFileCache } from './stream/cache.js';
 import { StreamProxy } from './stream/proxy.js';
@@ -68,6 +69,7 @@ export async function buildApp(
   );
   const resolver = new MusicResolver(db, sourceHost, circuitBreaker);
   const coverResolver = new CoverResolver(db);
+  const spectrumAnalyzer = new SpectrumAnalyzer();
 
   const audioCache = new AudioFileCache(
     path.join(config.dataDir, 'cache'),
@@ -480,6 +482,38 @@ export async function buildApp(
     else return reply.code(400).send({ error: '无效队列操作' });
     return { ok: true, player: session.getSnapshot() };
   });
+
+  // Winamp-style spectrum: precomputed band energies for the currently playing track.
+  // Binary layout: [u8 version=1][u8 bands][u8 fps][u8 reserved][u32le frames][frames*bands u8]
+  app.get<{ Params: { deviceId: string }; Querystring: { audioId?: string } }>(
+    '/api/devices/:deviceId/spectrum',
+    async (req, reply) => {
+      const session = playerManager.getSession(req.params.deviceId);
+      if (!session) return reply.code(404).send({ error: '设备不存在' });
+      const audioId = req.query.audioId || session.getSnapshot().currentAudioId;
+      if (!audioId) return reply.code(404).send({ error: '当前没有播放' });
+      const rec = streamProxy.findByAudio(req.params.deviceId, audioId);
+      if (!rec) return reply.code(404).send({ error: '当前播放不是 XiaoAgent 推送的音频' });
+      const key = rec.stream
+        ? `${rec.stream.sourceId}:${rec.track.platform}:${rec.track.id}:${rec.stream.quality}`
+        : `local:${rec.localFilePath ?? rec.token}`;
+      try {
+        const res = await spectrumAnalyzer.get(key, () => streamProxy.openForAnalysis(rec));
+        const header = Buffer.alloc(8);
+        header.writeUInt8(1, 0);
+        header.writeUInt8(res.bands, 1);
+        header.writeUInt8(res.fps, 2);
+        header.writeUInt32LE(res.frames, 4);
+        reply
+          .header('Content-Type', 'application/octet-stream')
+          .header('Cache-Control', 'private, max-age=3600')
+          .header('X-Audio-Id', audioId);
+        return reply.send(Buffer.concat([header, Buffer.from(res.data.buffer, res.data.byteOffset, res.data.byteLength)]));
+      } catch (e) {
+        return reply.code(502).send({ error: `频谱分析失败：${(e as Error).message}` });
+      }
+    }
+  );
 
   // ---- Search API ----
 
