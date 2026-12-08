@@ -19,7 +19,6 @@ import {
 } from '../voice/parser.js';
 import {
   createInitialPlayerState,
-  PAUSE_RELEASE_MS,
   reducePlayer,
   toPlayerSnapshot,
   type PlayerEffect,
@@ -40,8 +39,6 @@ export interface SessionDeps {
   streamProxy: StreamProxy;
   publicBaseUrl: string;
   hasWebSubscribers?: () => boolean;
-  /** Override for tests; defaults to PAUSE_RELEASE_MS (15 min). */
-  pauseReleaseMs?: number;
   onPlayerUpdate: (deviceId: string, snapshot: PlayerSnapshot) => void;
   onVoiceLog: (log: VoiceLogRecord) => void;
 }
@@ -62,9 +59,6 @@ export class SpeakerSession {
   private preemptedTimer: NodeJS.Timeout | null = null;
   private protectionTimer: NodeJS.Timeout | null = null;
   private prefetchTimer: NodeJS.Timeout | null = null;
-  private pauseReleaseTimer: NodeJS.Timeout | null = null;
-  /** Seek target applied once the freshly pushed track actually starts (resume after release). */
-  private pendingResumeSeekMs: number | null = null;
   private tier2ReadyPromise: Promise<void> | null = null;
   private lastSearchCandidates = new Map<string, TrackCandidate[]>();
   private lastPushedStreamUrl: string | null = null;
@@ -149,8 +143,6 @@ export class SpeakerSession {
     if (this.preemptedTimer) clearTimeout(this.preemptedTimer);
     if (this.protectionTimer) clearTimeout(this.protectionTimer);
     if (this.prefetchTimer) clearTimeout(this.prefetchTimer);
-    if (this.pauseReleaseTimer) clearTimeout(this.pauseReleaseTimer);
-    this.pauseReleaseTimer = null;
     this.loadingTimer = null;
     this.confirmPlayTimer = null;
     this.watchdogTimer = null;
@@ -313,28 +305,6 @@ export class SpeakerSession {
       }
     }
 
-    // Long-pause release: free the firmware player (VLC decoder + buffers) after PAUSE_RELEASE_MS.
-    const releasable = next.phase === 'paused' && next.activeControl && Boolean(next.currentAudioId) && next.releasedResumeMs === 0;
-    if (releasable && !this.pauseReleaseTimer) {
-      this.pauseReleaseTimer = setTimeout(() => {
-        this.pauseReleaseTimer = null;
-        void this.enqueue(() => this.dispatch({ type: 'PAUSE_IDLE_RELEASE', now: Date.now() }));
-      }, this.deps.pauseReleaseMs ?? PAUSE_RELEASE_MS);
-      this.pauseReleaseTimer.unref?.();
-    } else if (!releasable && this.pauseReleaseTimer) {
-      clearTimeout(this.pauseReleaseTimer);
-      this.pauseReleaseTimer = null;
-    }
-
-    // Resume-after-release: once our re-pushed track is playing, jump back to the saved position.
-    if (this.pendingResumeSeekMs !== null && next.phase === 'playing' && prevPhase !== 'playing') {
-      const pos = this.pendingResumeSeekMs;
-      this.pendingResumeSeekMs = null;
-      if (pos > 1000) void this.enqueue(() => this.dispatch({ type: 'USER_SEEK', positionMs: pos, now: Date.now() }));
-    } else if (this.pendingResumeSeekMs !== null && (next.phase === 'idle' || next.phase === 'paused')) {
-      this.pendingResumeSeekMs = null;
-    }
-
     // Preempted 10s fallback resume timer (ADR-004 §4.2)
     if (next.phase === 'preempted' && prevPhase !== 'preempted') {
       if (this.preemptedTimer) clearTimeout(this.preemptedTimer);
@@ -445,7 +415,6 @@ export class SpeakerSession {
       }
 
       case 'RESOLVE_AND_PUSH_CURRENT': {
-        this.pendingResumeSeekMs = eff.resumeAtMs ?? null;
         if (this.prefetchTimer) {
           clearTimeout(this.prefetchTimer);
           this.prefetchTimer = null;

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import type { QueueItem } from '@xiaoagent/shared';
 import {
   createInitialPlayerState,
-  PAUSE_RELEASE_MS,
   reducePlayer,
   type PlayerState,
 } from '../player/reducer.js';
@@ -283,76 +282,5 @@ describe('Pure Player State Machine Reducer (ADR-004 §4 & §5)', () => {
     const r2 = reducePlayer(r1.state, { type: 'WATCHDOG_STATUS', status: { status: 2 }, now: 70_000 });
     expect(r2.state.phase).toBe('paused');
     expect(r2.state.watchdogMismatches).toBe(0);
-  });
-
-  it('releases the firmware player after a long pause and resumes by re-pushing + seeking back', () => {
-    expect(PAUSE_RELEASE_MS).toBe(15 * 60 * 1000);
-    const playing = loadAndPlay(createInitialPlayerState({ deviceId: 'd1' }), [
-      makeItem('1', '晴天'),
-      makeItem('2', '七里香'),
-    ]);
-    const audioId = playing.currentAudioId!;
-    // device reports paused at 22.3s
-    let r = reducePlayer(playing, {
-      type: 'PLAY_STATUS_EVENT',
-      status: { status: 2, audioId, positionMs: 22_286, durationMs: 240_000 },
-      now: 20_000,
-    });
-    expect(r.state.phase).toBe('paused');
-
-    // 15 min later: release -> stop sent, still "paused" for the user with position kept
-    r = reducePlayer(r.state, { type: 'PAUSE_IDLE_RELEASE', now: 20_000 + PAUSE_RELEASE_MS });
-    expect(r.effects).toEqual([{ type: 'SEND_STOP' }]);
-    expect(r.state.phase).toBe('paused');
-    expect(r.state.releasedResumeMs).toBe(22_286);
-    expect(r.state.queue).toHaveLength(2);
-    expect(r.state.alert).toContain('00:22');
-
-    // our own stop echo (status 0) must not be treated as an interruption
-    const afterEcho = reducePlayer(r.state, {
-      type: 'PLAY_STATUS_EVENT',
-      status: { status: 0, audioId },
-      now: 20_500 + PAUSE_RELEASE_MS,
-    });
-    expect(afterEcho.state.phase).toBe('paused');
-    expect(afterEcho.state.releasedResumeMs).toBe(22_286);
-    expect(afterEcho.effects).toEqual([]);
-
-    // a second release is a no-op
-    expect(reducePlayer(afterEcho.state, { type: 'PAUSE_IDLE_RELEASE', now: 99e9 }).effects).toEqual([]);
-
-    // resume: fresh resolve+push carrying the seek target, marker + notice cleared
-    const resumed = reducePlayer(afterEcho.state, { type: 'USER_RESUME', now: 30_000 + PAUSE_RELEASE_MS });
-    expect(resumed.state.phase).toBe('loading');
-    expect(resumed.state.currentAudioId).not.toBe(audioId);
-    expect(resumed.state.releasedResumeMs).toBe(0);
-    expect(resumed.state.alert).toBeNull();
-    expect(resumed.effects).toEqual([
-      expect.objectContaining({ type: 'RESOLVE_AND_PUSH_CURRENT', resumeAtMs: 22_286 }),
-    ]);
-  });
-
-  it('does not release unless paused on our own track, and clears the marker on other transitions', () => {
-    const playing = loadAndPlay(createInitialPlayerState({ deviceId: 'd1' }), [
-      makeItem('1', '晴天'),
-      makeItem('2', '七里香'),
-    ]);
-    // playing -> no release
-    expect(reducePlayer(playing, { type: 'PAUSE_IDLE_RELEASE', now: 1 }).effects).toEqual([]);
-    // restored-from-disk paused (no control) -> no release
-    const restored = createInitialPlayerState({ deviceId: 'd1', queue: [makeItem('1', '晴天')], currentIndex: 0 });
-    expect(reducePlayer(restored, { type: 'PAUSE_IDLE_RELEASE', now: 1 }).effects).toEqual([]);
-
-    // released, then user picks another song -> marker cleared
-    const paused = reducePlayer(playing, {
-      type: 'PLAY_STATUS_EVENT',
-      status: { status: 2, audioId: playing.currentAudioId!, positionMs: 5000 },
-      now: 20_000,
-    }).state;
-    const released = reducePlayer(paused, { type: 'PAUSE_IDLE_RELEASE', now: 30_000 }).state;
-    const selected = reducePlayer(released, { type: 'SELECT_INDEX', index: 1, now: 40_000 });
-    expect(selected.state.releasedResumeMs).toBe(0);
-    expect(selected.effects[0]).toEqual(expect.objectContaining({ type: 'RESOLVE_AND_PUSH_CURRENT' }));
-    expect((selected.effects[0] as { resumeAtMs?: number }).resumeAtMs).toBeUndefined();
   });
 });

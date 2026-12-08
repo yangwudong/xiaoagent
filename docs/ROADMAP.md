@@ -30,6 +30,7 @@
 - [x] **音箱端多音箱实机接入**：完成所有目标 LX06 设备的纯净 SSH 固件刷写与 Agent 部署。
 - [x] **Rust Agent 细节打磨**：改用 `AsyncFd::register_with_interest` 消除 `tokio` 弃用警告。
 - [ ] **固件 syslog 降噪（下次重打纯净固件时一并处理）**：原厂 `miio_helper` 每隔几秒轮询 `player_get_play_status` / `player_get_context` / `nightmode status`，每次都写一条 syslog，经 `easy_logcut` 压缩落到 `/data/log`，约 0.5–1 MB/天的闪存写入（原厂行为，与 Agent 无关）。方案：在纯净固件 `/etc/syslog-ng.conf` 中加 filter，丢弃 `miio_helper` 的 `pipe (ubus ...) exited` 类消息（也可评估把 `easy_logcut` 的 `/data/log` 归档改为只留 tmpfs）。
+- [~] **长时间暂停释放音箱播放器**：评估后放弃（2026-12-09，见 ADR-004 §4.5）。实测收益仅约 1.5 MB，且固件会忽略暂停态下的 `stop`/`player_reset`，唯一可行的做法（推静音片段替换）复杂度过高。
 
 ### 二期：本地曲库 + 有声书 / 评书 / 播客 + 全屋播报
 - [ ] **本地曲库与 ID3 刮削索引**：只读挂载本地音乐目录，提取 ID3/FLAC 元数据并结合在线平台补全标签建索引，支持配置「本地优先 / 网络优先」混合搜索与播放。
