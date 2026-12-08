@@ -1,0 +1,302 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xiaomusic-listen.local/schemas/agent-protocol.v1.json",
+  "title": "XiaoMusicListenAgentProtocol",
+  "description": "Single source of truth for Server <-> Speaker Agent WebSocket protocol (v1). Unknown properties are ignored on both sides for forward compatibility.",
+  "x-protocolVersion": 1,
+  "$defs": {
+    "PlayStatusCode": {
+      "type": "integer",
+      "enum": [0, 1, 2],
+      "description": "0=idle, 1=playing, 2=paused"
+    },
+    "PlayBehavior": {
+      "type": "string",
+      "enum": ["REPLACE_ALL", "ENQUEUE"]
+    },
+    "PlayOpAction": {
+      "type": "string",
+      "enum": ["play", "pause", "stop"]
+    },
+    "DeviceStatus": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "$ref": "#/$defs/PlayStatusCode" },
+        "audioId": { "type": ["string", "null"] },
+        "positionMs": { "type": ["integer", "null"], "minimum": 0 },
+        "durationMs": { "type": ["integer", "null"], "minimum": 0 },
+        "volume": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
+        "loopType": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "ProtocolError": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "message": { "type": "string" }
+      }
+    },
+    "HelloMessage": {
+      "type": "object",
+      "required": ["type", "proto", "sn", "model", "rom", "agentVersion", "bootId", "t", "status"],
+      "properties": {
+        "type": { "const": "hello" },
+        "proto": { "type": "integer", "minimum": 1 },
+        "sn": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "rom": { "type": "string", "maxLength": 64 },
+        "agentVersion": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "bootId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "t": { "type": "integer", "minimum": 0 },
+        "status": { "$ref": "#/$defs/DeviceStatus" }
+      }
+    },
+    "WelcomeMessage": {
+      "type": "object",
+      "required": ["type", "proto", "serverTime"],
+      "properties": {
+        "type": { "const": "welcome" },
+        "proto": { "type": "integer", "minimum": 1 },
+        "serverTime": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ErrorMessage": {
+      "type": "object",
+      "required": ["type", "code", "message"],
+      "properties": {
+        "type": { "const": "error" },
+        "code": { "type": "string", "minLength": 1 },
+        "message": { "type": "string" }
+      }
+    },
+    "InstructionEventData": {
+      "type": "object",
+      "required": ["raw"],
+      "properties": {
+        "raw": { "type": "string" }
+      }
+    },
+    "MuteGuardExpiredData": {
+      "type": "object",
+      "required": ["restoredVolume"],
+      "properties": {
+        "restoredVolume": { "type": "integer", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "EventMessage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "seq", "t", "event", "data"],
+          "properties": {
+            "type": { "const": "event" },
+            "seq": { "type": "integer", "minimum": 0 },
+            "t": { "type": "integer", "minimum": 0 },
+            "event": { "const": "play_status" },
+            "data": { "$ref": "#/$defs/DeviceStatus" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "seq", "t", "event", "data"],
+          "properties": {
+            "type": { "const": "event" },
+            "seq": { "type": "integer", "minimum": 0 },
+            "t": { "type": "integer", "minimum": 0 },
+            "event": { "const": "instruction" },
+            "data": { "$ref": "#/$defs/InstructionEventData" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "seq", "t", "event", "data"],
+          "properties": {
+            "type": { "const": "event" },
+            "seq": { "type": "integer", "minimum": 0 },
+            "t": { "type": "integer", "minimum": 0 },
+            "event": { "const": "mute_guard_expired" },
+            "data": { "$ref": "#/$defs/MuteGuardExpiredData" }
+          }
+        }
+      ]
+    },
+    "PlayMusicParams": {
+      "type": "object",
+      "required": ["audioId", "url"],
+      "properties": {
+        "audioId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "url": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "playBehavior": { "$ref": "#/$defs/PlayBehavior" }
+      }
+    },
+    "PlayOpParams": {
+      "type": "object",
+      "required": ["action"],
+      "properties": {
+        "action": { "$ref": "#/$defs/PlayOpAction" }
+      }
+    },
+    "SetLoopParams": {
+      "type": "object",
+      "required": ["loopType"],
+      "properties": {
+        "loopType": { "type": "integer", "minimum": 0, "maximum": 10 }
+      }
+    },
+    "SeekParams": {
+      "type": "object",
+      "required": ["positionMs"],
+      "properties": {
+        "positionMs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "SetVolumeParams": {
+      "type": "object",
+      "required": ["volume"],
+      "properties": {
+        "volume": { "type": "integer", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "EmptyParams": {
+      "type": "object",
+      "properties": {}
+    },
+    "TtsParams": {
+      "type": "object",
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 200 }
+      }
+    },
+    "MuteGuardParams": {
+      "type": "object",
+      "required": ["on"],
+      "properties": {
+        "on": { "type": "boolean" },
+        "maxMs": { "type": ["integer", "null"], "minimum": 500, "maximum": 30000 }
+      }
+    },
+    "ReqMessage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "id", "cmd", "params"],
+          "properties": {
+            "type": { "const": "req" },
+            "id": { "type": "string", "minLength": 1 },
+            "cmd": { "const": "play_music" },
+            "params": { "$ref": "#/$defs/PlayMusicParams" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "id", "cmd", "params"],
+          "properties": {
+            "type": { "const": "req" },
+            "id": { "type": "string", "minLength": 1 },
+            "cmd": { "const": "play_op" },
+            "params": { "$ref": "#/$defs/PlayOpParams" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "id", "cmd", "params"],
+          "properties": {
+            "type": { "const": "req" },
+            "id": { "type": "string", "minLength": 1 },
+            "cmd": { "const": "set_loop" },
+            "params": { "$ref": "#/$defs/SetLoopParams" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "id", "cmd", "params"],
+          "properties": {
+            "type": { "const": "req" },
+            "id": { "type": "string", "minLength": 1 },
+            "cmd": { "const": "seek" },
+            "params": { "$ref": "#/$defs/SeekParams" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "id", "cmd", "params"],
+          "properties": {
+            "type": { "const": "req" },
+            "id": { "type": "string", "minLength": 1 },
+            "cmd": { "const": "set_volume" },
+            "params": { "$ref": "#/$defs/SetVolumeParams" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "id", "cmd", "params"],
+          "properties": {
+            "type": { "const": "req" },
+            "id": { "type": "string", "minLength": 1 },
+            "cmd": { "const": "get_volume" },
+            "params": { "$ref": "#/$defs/EmptyParams" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "id", "cmd", "params"],
+          "properties": {
+            "type": { "const": "req" },
+            "id": { "type": "string", "minLength": 1 },
+            "cmd": { "const": "get_status" },
+            "params": { "$ref": "#/$defs/EmptyParams" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "id", "cmd", "params"],
+          "properties": {
+            "type": { "const": "req" },
+            "id": { "type": "string", "minLength": 1 },
+            "cmd": { "const": "tts" },
+            "params": { "$ref": "#/$defs/TtsParams" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "id", "cmd", "params"],
+          "properties": {
+            "type": { "const": "req" },
+            "id": { "type": "string", "minLength": 1 },
+            "cmd": { "const": "mute_guard" },
+            "params": { "$ref": "#/$defs/MuteGuardParams" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "id", "cmd", "params"],
+          "properties": {
+            "type": { "const": "req" },
+            "id": { "type": "string", "minLength": 1 },
+            "cmd": { "const": "restart_aivs" },
+            "params": { "$ref": "#/$defs/EmptyParams" }
+          }
+        }
+      ]
+    },
+    "ResMessage": {
+      "type": "object",
+      "required": ["type", "id", "ok", "error"],
+      "properties": {
+        "type": { "const": "res" },
+        "id": { "type": "string", "minLength": 1 },
+        "ok": { "type": "boolean" },
+        "data": {},
+        "error": {
+          "oneOf": [
+            { "$ref": "#/$defs/ProtocolError" },
+            { "type": "null" }
+          ]
+        }
+      }
+    }
+  }
+}

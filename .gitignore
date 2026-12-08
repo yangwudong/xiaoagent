@@ -1,0 +1,10 @@
+# 参考项目源码（含 AGPL 代码），严禁入库，见 docs/adr/001 §5
+/references/
+
+node_modules/
+dist/
+target/
+/data/
+*.tsbuildinfo
+.DS_Store
+*.log

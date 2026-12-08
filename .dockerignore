@@ -1,0 +1,10 @@
+.git
+references
+node_modules
+**/node_modules
+**/dist
+packages/speaker-agent
+data
+dist
+*.log
+.DS_Store

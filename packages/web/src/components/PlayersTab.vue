@@ -1,0 +1,289 @@
+<script setup lang="ts">
+import { ref } from 'vue';
+import type { DeviceWithPlayer, LoopMode } from '@xiaomusic-listen/shared';
+import { api, formatMs } from '../api';
+
+defineProps<{
+  devices: DeviceWithPlayer[];
+}>();
+
+const emit = defineEmits<{
+  notify: [msg: string, isError?: boolean];
+  refresh: [];
+}>();
+
+const quickKeyword = ref<Record<string, string>>({});
+const expandedQueue = ref<Record<string, boolean>>({});
+const busy = ref<Record<string, boolean>>({});
+
+const LOOP_LABELS: Record<LoopMode, string> = {
+  list: '列表循环',
+  single: '单曲循环',
+  random: '随机播放',
+  order: '顺序播完',
+};
+
+async function control(
+  deviceId: string,
+  action: 'pause' | 'resume' | 'stop' | 'next' | 'prev' | 'volume' | 'loop_mode',
+  extra: Record<string, unknown> = {}
+) {
+  try {
+    await api(`/api/devices/${deviceId}/control`, {
+      method: 'POST',
+      body: JSON.stringify({ action, ...extra }),
+    });
+  } catch (e) {
+    emit('notify', (e as Error).message, true);
+  }
+}
+
+async function quickPlay(deviceId: string) {
+  const kw = (quickKeyword.value[deviceId] ?? '').trim();
+  if (!kw) return;
+  busy.value[deviceId] = true;
+  try {
+    const res = await api<{ track?: { title: string; artist: string } }>(
+      `/api/devices/${deviceId}/play`,
+      { method: 'POST', body: JSON.stringify({ keyword: kw }) }
+    );
+    quickKeyword.value[deviceId] = '';
+    emit('notify', `已点播：${res.track?.title ?? kw}`);
+  } catch (e) {
+    emit('notify', (e as Error).message, true);
+  } finally {
+    busy.value[deviceId] = false;
+  }
+}
+
+async function queueOp(deviceId: string, body: Record<string, unknown>) {
+  try {
+    await api(`/api/devices/${deviceId}/queue`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  } catch (e) {
+    emit('notify', (e as Error).message, true);
+  }
+}
+
+async function favoriteCurrent(dev: DeviceWithPlayer) {
+  const item = dev.player.queue[dev.player.currentIndex];
+  if (!item) return;
+  try {
+    await api('/api/playlists/favorites/tracks', {
+      method: 'POST',
+      body: JSON.stringify({ track: item.track }),
+    });
+    emit('notify', `已收藏：${item.track.title}`);
+  } catch (e) {
+    emit('notify', (e as Error).message, true);
+  }
+}
+</script>
+
+<template>
+  <div class="space-y-4">
+    <div v-if="devices.length === 0" class="rounded-xl border border-slate-800 bg-slate-900/60 p-8 text-center text-slate-400">
+      尚未添加音箱设备，请前往「设备与语音」页添加次卧 / 客厅音箱并获取部署 Token。
+    </div>
+
+    <div class="grid gap-4 md:grid-cols-2">
+      <div
+        v-for="dev in devices"
+        :key="dev.id"
+        class="rounded-xl border border-slate-800 bg-slate-900/80 p-5 shadow-lg space-y-4"
+      >
+        <!-- Header -->
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <div class="flex items-center gap-2">
+              <h2 class="text-lg font-semibold text-white">{{ dev.name }}</h2>
+              <span
+                class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium"
+                :class="dev.player.online ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-700 text-slate-400'"
+              >
+                <span class="h-1.5 w-1.5 rounded-full" :class="dev.player.online ? 'bg-emerald-400' : 'bg-slate-500'" />
+                {{ dev.player.online ? '在线' : '离线' }}
+              </span>
+              <span class="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-400">
+                {{ dev.player.phase }}
+              </span>
+            </div>
+            <p class="mt-0.5 text-xs text-slate-500">
+              {{ dev.model || '未绑定' }} · SN: {{ dev.sn || '待首次连接绑定' }} · ROM: {{ dev.rom || '-' }}
+            </p>
+          </div>
+          <button
+            v-if="dev.player.queue[dev.player.currentIndex]"
+            class="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-pink-300 hover:bg-pink-500/10"
+            @click="favoriteCurrent(dev)"
+          >
+            收藏当前
+          </button>
+        </div>
+
+        <!-- Alert -->
+        <div
+          v-if="dev.player.alert"
+          class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+        >
+          {{ dev.player.alert }}
+        </div>
+
+        <!-- Now playing -->
+        <div class="rounded-lg bg-slate-950/70 p-3.5">
+          <template v-if="dev.player.queue[dev.player.currentIndex]">
+            <div class="flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="truncate font-medium text-white">
+                  {{ dev.player.queue[dev.player.currentIndex].track.title }}
+                </div>
+                <div class="truncate text-xs text-slate-400">
+                  {{ dev.player.queue[dev.player.currentIndex].track.artist || '未知歌手' }}
+                  <span v-if="dev.player.queue[dev.player.currentIndex].track.album">
+                    · {{ dev.player.queue[dev.player.currentIndex].track.album }}
+                  </span>
+                </div>
+              </div>
+              <div class="flex shrink-0 flex-col items-end gap-1 text-xs text-slate-400">
+                <span class="rounded bg-indigo-500/20 px-1.5 py-0.5 text-indigo-300">
+                  {{ dev.player.currentQuality || dev.qualityPref[0] }}
+                </span>
+                <span class="text-[11px] text-slate-500">
+                  {{ dev.player.currentSourceName || dev.player.queue[dev.player.currentIndex].track.platform }}
+                </span>
+              </div>
+            </div>
+            <div class="mt-2 flex items-center justify-between text-xs text-slate-500">
+              <span>{{ formatMs(dev.player.positionMs) }}</span>
+              <span>{{ formatMs(dev.player.durationMs) }}</span>
+            </div>
+          </template>
+          <div v-else class="py-2 text-center text-sm text-slate-500">当前空闲，输入歌名或对小爱说「播放歌曲 ...」</div>
+        </div>
+
+        <!-- Controls -->
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5">
+            <button
+              class="rounded-lg bg-slate-800 px-3 py-1.5 text-sm hover:bg-slate-700"
+              @click="control(dev.id, 'prev')"
+            >
+              上一首
+            </button>
+            <button
+              v-if="dev.player.phase === 'playing'"
+              class="rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
+              @click="control(dev.id, 'pause')"
+            >
+              暂停
+            </button>
+            <button
+              v-else
+              class="rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
+              @click="control(dev.id, 'resume')"
+            >
+              播放
+            </button>
+            <button
+              class="rounded-lg bg-slate-800 px-3 py-1.5 text-sm hover:bg-slate-700"
+              @click="control(dev.id, 'next')"
+            >
+              下一首
+            </button>
+            <button
+              class="rounded-lg bg-rose-900/50 px-3 py-1.5 text-sm text-rose-200 hover:bg-rose-800/60"
+              @click="control(dev.id, 'stop')"
+            >
+              停止
+            </button>
+          </div>
+
+          <select
+            :value="dev.player.loopMode"
+            class="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200"
+            @change="control(dev.id, 'loop_mode', { loopMode: ($event.target as HTMLSelectElement).value })"
+          >
+            <option v-for="(label, mode) in LOOP_LABELS" :key="mode" :value="mode">{{ label }}</option>
+          </select>
+        </div>
+
+        <!-- Volume -->
+        <div class="flex items-center gap-3 text-xs text-slate-400">
+          <span class="w-12 shrink-0">音量 {{ dev.player.volume }}</span>
+          <input
+            type="range"
+            min="0"
+            max="100"
+            :value="dev.player.volume"
+            class="w-full accent-indigo-500"
+            @change="control(dev.id, 'volume', { volume: Number(($event.target as HTMLInputElement).value) })"
+          />
+        </div>
+
+        <!-- Quick play -->
+        <form class="flex gap-2" @submit.prevent="quickPlay(dev.id)">
+          <input
+            v-model="quickKeyword[dev.id]"
+            type="text"
+            placeholder="快速点歌（如：周杰伦 晴天）"
+            class="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            :disabled="busy[dev.id]"
+            class="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+          >
+            {{ busy[dev.id] ? '解析中...' : '点播' }}
+          </button>
+        </form>
+
+        <!-- Queue drawer -->
+        <div class="border-t border-slate-800 pt-2">
+          <div class="flex items-center justify-between text-xs text-slate-400">
+            <button
+              class="hover:text-white"
+              @click="expandedQueue[dev.id] = !expandedQueue[dev.id]"
+            >
+              播放队列（{{ dev.player.queue.length }} 首）{{ expandedQueue[dev.id] ? '▲' : '▼' }}
+            </button>
+            <button
+              v-if="dev.player.queue.length > 0"
+              class="text-slate-500 hover:text-rose-400"
+              @click="queueOp(dev.id, { op: 'clear' })"
+            >
+              清空队列
+            </button>
+          </div>
+          <ul
+            v-if="expandedQueue[dev.id] && dev.player.queue.length > 0"
+            class="mt-2 max-h-56 divide-y divide-slate-800/80 overflow-y-auto rounded-lg bg-slate-950/60 text-xs"
+          >
+            <li
+              v-for="(item, idx) in dev.player.queue"
+              :key="item.queueId"
+              class="flex items-center justify-between gap-2 px-3 py-2"
+              :class="idx === dev.player.currentIndex ? 'bg-indigo-500/15 text-indigo-200' : 'text-slate-300'"
+            >
+              <button
+                class="min-w-0 flex-1 truncate text-left hover:text-white"
+                @click="queueOp(dev.id, { op: 'select', index: idx })"
+              >
+                <span class="mr-1.5 text-slate-500">{{ idx + 1 }}.</span>
+                {{ item.track.title }}
+                <span class="text-slate-500"> - {{ item.track.artist }}</span>
+              </button>
+              <button
+                class="shrink-0 text-slate-500 hover:text-rose-400"
+                @click="queueOp(dev.id, { op: 'remove', queueId: item.queueId })"
+              >
+                移除
+              </button>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>

@@ -1,0 +1,759 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import cookie from '@fastify/cookie';
+import multipart from '@fastify/multipart';
+import fastifyStatic from '@fastify/static';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { WebSocketServer, type WebSocket } from 'ws';
+import type {
+  AppSettings,
+  InterruptLevel,
+  LoopMode,
+  Quality,
+  TrackCandidate,
+  VoiceIntentType,
+  WebWsEvent,
+} from '@xiaomusic-listen/shared';
+import { AuthService, parseCookieHeader, SESSION_COOKIE_NAME } from './auth/index.js';
+import type { ServerConfig } from './config.js';
+import { AppDatabase } from './db/index.js';
+import { DeviceGateway } from './device/gateway.js';
+import { PlayerManager } from './player/manager.js';
+import { CircuitBreakerManager } from './resolver/circuit-breaker.js';
+import { MusicResolver } from './resolver/index.js';
+import { SourceHost } from './sources/host.js';
+import { AudioFileCache } from './stream/cache.js';
+import { StreamProxy } from './stream/proxy.js';
+
+export interface AppContext {
+  app: FastifyInstance;
+  db: AppDatabase;
+  auth: AuthService;
+  gateway: DeviceGateway;
+  sourceHost: SourceHost;
+  resolver: MusicResolver;
+  streamProxy: StreamProxy;
+  playerManager: PlayerManager;
+  audioCache: AudioFileCache;
+  generatedInitialPassword: string | null;
+  shutdown: () => Promise<void>;
+}
+
+export async function buildApp(
+  config: ServerConfig,
+  opts: { dbPath?: string; startSources?: boolean; logger?: boolean } = {}
+): Promise<AppContext> {
+  const dbPath = opts.dbPath ?? path.join(config.dataDir, 'xiaomusic-listen.db');
+  const db = new AppDatabase(dbPath);
+  const auth = new AuthService(db);
+  const { generatedPassword } = auth.ensureInitialized(config.adminPasswordEnv);
+
+  // Persist initial defaults if not set
+  const initialSettings = db.getSettings({
+    allowPrivateNetwork: config.allowPrivateNetworkDefault,
+    maxSources: config.maxSources,
+    cacheMaxMb: config.cacheMaxMb,
+  });
+
+  const circuitBreaker = new CircuitBreakerManager(2);
+  const sourceHost = new SourceHost(
+    db,
+    circuitBreaker,
+    () => db.getSettings().maxSources,
+    () => db.getSettings().allowPrivateNetwork
+  );
+  const resolver = new MusicResolver(db, sourceHost, circuitBreaker);
+
+  const audioCache = new AudioFileCache(
+    path.join(config.dataDir, 'cache'),
+    () => db.getSettings().cacheMaxMb * 1024 * 1024
+  );
+
+  let playerManagerRef: PlayerManager | null = null;
+  const streamProxy = new StreamProxy({
+    cache: audioCache,
+    allowPrivateNetwork: () => db.getSettings().allowPrivateNetwork,
+    reResolveSameSource: (track, lock) =>
+      resolver.resolveTrack(track, {
+        qualityPref: [lock.quality],
+        strictLock: lock,
+        bypassCache: true,
+        timeoutMs: 5000,
+      }),
+    onReadToEnd: (deviceId, audioId) => {
+      playerManagerRef?.notifyStreamReadToEnd(deviceId, audioId);
+    },
+  });
+
+  const app = Fastify({
+    logger: opts.logger ?? false,
+    bodyLimit: 12 * 1024 * 1024, // 12MB for .alix uploads
+  });
+
+  const log = {
+    info: (m: string) => app.log.info(m),
+    warn: (m: string) => app.log.warn(m),
+  };
+
+  const gateway = new DeviceGateway(db, log);
+  const playerManager = new PlayerManager(
+    db,
+    gateway,
+    resolver,
+    streamProxy,
+    config.publicBaseUrl
+  );
+  playerManagerRef = playerManager;
+
+  // Web UI real-time WebSocket hub
+  const webWss = new WebSocketServer({ noServer: true });
+  const broadcastWeb = (event: WebWsEvent) => {
+    const payload = JSON.stringify(event);
+    for (const client of webWss.clients) {
+      if (client.readyState === 1) {
+        try {
+          client.send(payload);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+
+  playerManager.onPlayerUpdate((deviceId, player) => {
+    broadcastWeb({ type: 'player_update', deviceId, player });
+  });
+  playerManager.onVoiceLog((voiceLog) => {
+    broadcastWeb({ type: 'voice_log', log: voiceLog });
+  });
+  sourceHost.onSourceChange((source) => {
+    broadcastWeb({ type: 'source_update', source });
+  });
+
+  await app.register(cookie);
+  await app.register(multipart, { limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
+
+  // Upgrade routing: /agent/ws (device Bearer token) and /api/ws (admin session cookie + Origin)
+  app.server.on('upgrade', (req, socket, head) => {
+    const urlPath = (req.url ?? '').split('?')[0];
+    if (urlPath === '/agent/ws') {
+      gateway.handleUpgrade(req, socket, head);
+      return;
+    }
+    if (urlPath === '/api/ws') {
+      const cookies = parseCookieHeader(req.headers.cookie);
+      const validSession = auth.validateCookieToken(cookies[SESSION_COOKIE_NAME]);
+      const validOrigin = auth.isOriginAllowed(req.headers.origin, req.headers.host);
+      if (!validSession || !validOrigin) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      webWss.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+        const snapshot: WebWsEvent = {
+          type: 'snapshot',
+          devices: playerManager.listDevicesWithPlayers(),
+          sources: sourceHost.listSummaries(),
+        };
+        ws.send(JSON.stringify(snapshot));
+      });
+      return;
+    }
+    socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+    socket.destroy();
+  });
+
+  // ---- Exempt public endpoints (ADR-001 §3) ----
+
+  app.get('/healthz', async () => ({
+    ok: true,
+    devicesOnline: playerManager.listDevicesWithPlayers().filter((d) => d.player.online).length,
+    time: Date.now(),
+  }));
+
+  app.route<{ Params: { token: string } }>({
+    method: ['GET', 'HEAD'],
+    url: '/s/:token',
+    handler: async (req, reply) => {
+      await streamProxy.handleRequest(req, reply);
+      return reply;
+    },
+  });
+
+  // ---- Auth routes ----
+
+  app.get('/api/auth/status', async (req) => ({
+    authenticated: auth.isAuthenticatedRequest(req),
+    mustChangePassword: auth.mustChangePassword(),
+  }));
+
+  app.post<{ Body: { password?: string } }>('/api/auth/login', async (req, reply) => {
+    const password = req.body?.password ?? '';
+    if (!auth.verifyPassword(password)) {
+      return reply.code(401).send({ error: '密码错误' });
+    }
+    const { cookieToken } = auth.createSession();
+    auth.setSessionCookie(reply, cookieToken);
+    return {
+      authenticated: true,
+      mustChangePassword: auth.mustChangePassword(),
+    };
+  });
+
+  app.post('/api/auth/logout', async (req, reply) => {
+    auth.revokeCookieToken(req.cookies?.[SESSION_COOKIE_NAME]);
+    auth.clearSessionCookie(reply);
+    return { ok: true };
+  });
+
+  app.post<{ Body: { oldPassword?: string; newPassword?: string } }>(
+    '/api/auth/change-password',
+    async (req, reply) => {
+      if (!auth.isAuthenticatedRequest(req)) {
+        return reply.code(401).send({ error: '未登录' });
+      }
+      const res = auth.changePassword(req.body?.oldPassword ?? '', req.body?.newPassword ?? '');
+      if (!res.ok) return reply.code(400).send({ error: res.error });
+      return { ok: true, mustChangePassword: false };
+    }
+  );
+
+  // ---- Mandatory Auth Guard for all other /api/* routes (ADR-001 §3) ----
+
+  app.addHook('preHandler', async (req, reply) => {
+    const urlPath = req.url.split('?')[0];
+    if (!urlPath.startsWith('/api/')) return;
+    if (urlPath.startsWith('/api/auth/')) return;
+
+    if (!auth.isAuthenticatedRequest(req)) {
+      return reply.code(401).send({ error: '需要管理员登录' });
+    }
+    if (auth.mustChangePassword()) {
+      return reply.code(428).send({ error: '请先修改随机生成的初始管理员密码' });
+    }
+  });
+
+  // ---- Devices API ----
+
+  app.get('/api/devices', async () => ({
+    devices: playerManager.listDevicesWithPlayers(),
+  }));
+
+  app.post<{ Body: { name?: string } }>('/api/devices', async (req, reply) => {
+    const settings = db.getSettings();
+    const { device, plaintextToken } = db.createDevice(
+      req.body?.name ?? '小爱音箱',
+      settings.defaultQualityPref
+    );
+    const session = playerManager.ensureSession(device.id);
+    const full = session!.getDeviceWithPlayer();
+    broadcastWeb({ type: 'device_update', device: full });
+
+    const wsUrl = config.publicBaseUrl.replace(/^http/, 'ws') + '/agent/ws';
+    return reply.code(201).send({
+      device: full,
+      token: plaintextToken,
+      agentConfig: {
+        server_url: wsUrl,
+        token: plaintextToken,
+        public_base_url: config.publicBaseUrl,
+        allow_restart_aivs: false,
+      },
+    });
+  });
+
+  app.patch<{
+    Params: { deviceId: string };
+    Body: Partial<{
+      name: string;
+      qualityPref: Quality[];
+      interruptLevel: InterruptLevel;
+      looseMode: boolean;
+      autoAppendArtist: boolean;
+      loopMode: LoopMode;
+    }>;
+  }>('/api/devices/:deviceId', async (req, reply) => {
+    const updated = db.updateDeviceConfig(req.params.deviceId, req.body ?? {});
+    if (!updated) return reply.code(404).send({ error: '设备不存在' });
+    const session = playerManager.ensureSession(updated.id);
+    session?.refreshDeviceConfig(updated);
+    if (req.body?.loopMode) {
+      await session?.setLoopMode(req.body.loopMode);
+    }
+    const full = session!.getDeviceWithPlayer();
+    broadcastWeb({ type: 'device_update', device: full });
+    return { device: full };
+  });
+
+  app.post<{ Params: { deviceId: string } }>(
+    '/api/devices/:deviceId/rotate-token',
+    async (req, reply) => {
+      const token = db.rotateDeviceToken(req.params.deviceId);
+      if (!token) return reply.code(404).send({ error: '设备不存在' });
+      const wsUrl = config.publicBaseUrl.replace(/^http/, 'ws') + '/agent/ws';
+      return {
+        token,
+        agentConfig: {
+          server_url: wsUrl,
+          token,
+          public_base_url: config.publicBaseUrl,
+          allow_restart_aivs: false,
+        },
+      };
+    }
+  );
+
+  app.delete<{ Params: { deviceId: string } }>('/api/devices/:deviceId', async (req, reply) => {
+    playerManager.removeSession(req.params.deviceId);
+    const deleted = db.deleteDevice(req.params.deviceId);
+    if (!deleted) return reply.code(404).send({ error: '设备不存在' });
+    return { ok: true };
+  });
+
+  // ---- Playback & Queue API ----
+
+  app.post<{ Body: { deviceId?: string; keyword?: string; track?: TrackCandidate } }>(
+    '/api/play',
+    async (req, reply) => {
+      const deviceId = req.body?.deviceId;
+      if (!deviceId) return reply.code(400).send({ error: '缺少 deviceId' });
+      const session = playerManager.getSession(deviceId);
+      if (!session) return reply.code(404).send({ error: '设备不存在' });
+
+      if (req.body.track) {
+        await session.playTracks([req.body.track], 0);
+        return { ok: true, track: req.body.track, player: session.getSnapshot() };
+      }
+      if (req.body.keyword) {
+        try {
+          const track = await session.playKeyword(req.body.keyword);
+          return { ok: true, track, player: session.getSnapshot() };
+        } catch (e) {
+          return reply.code(404).send({ error: (e as Error).message });
+        }
+      }
+      return reply.code(400).send({ error: '缺少 keyword 或 track' });
+    }
+  );
+
+  app.post<{
+    Params: { deviceId: string };
+    Body: { keyword?: string; track?: TrackCandidate; tracks?: TrackCandidate[]; startIndex?: number };
+  }>('/api/devices/:deviceId/play', async (req, reply) => {
+    const session = playerManager.getSession(req.params.deviceId);
+    if (!session) return reply.code(404).send({ error: '设备不存在' });
+    try {
+      if (req.body?.tracks && req.body.tracks.length > 0) {
+        await session.playTracks(req.body.tracks, req.body.startIndex ?? 0);
+        return { ok: true, player: session.getSnapshot() };
+      }
+      if (req.body?.track) {
+        await session.playTracks([req.body.track], 0);
+        return { ok: true, player: session.getSnapshot() };
+      }
+      if (req.body?.keyword) {
+        const track = await session.playKeyword(req.body.keyword);
+        return { ok: true, track, player: session.getSnapshot() };
+      }
+      return reply.code(400).send({ error: '缺少 keyword / track / tracks' });
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+
+  app.post<{ Params: { deviceId: string }; Body: { filename?: string } }>(
+    '/api/devices/:deviceId/play-local',
+    async (req, reply) => {
+      if (!config.localTestAudioDir) {
+        return reply.code(404).send({ error: 'LOCAL_TEST_AUDIO_DIR 未配置' });
+      }
+      const session = playerManager.getSession(req.params.deviceId);
+      if (!session) return reply.code(404).send({ error: '设备不存在' });
+      const filename = req.body?.filename ?? '';
+      const resolved = path.resolve(config.localTestAudioDir, filename);
+      if (!resolved.startsWith(config.localTestAudioDir + path.sep)) {
+        return reply.code(400).send({ error: '非法路径' });
+      }
+      try {
+        await session.playLocalTestFile(resolved, path.basename(resolved));
+        return { ok: true };
+      } catch (e) {
+        return reply.code(400).send({ error: (e as Error).message });
+      }
+    }
+  );
+
+  app.post<{
+    Params: { deviceId: string };
+    Body: {
+      action: 'pause' | 'resume' | 'stop' | 'next' | 'prev' | 'seek' | 'volume' | 'loop_mode';
+      positionMs?: number;
+      volume?: number;
+      loopMode?: LoopMode;
+    };
+  }>('/api/devices/:deviceId/control', async (req, reply) => {
+    const session = playerManager.getSession(req.params.deviceId);
+    if (!session) return reply.code(404).send({ error: '设备不存在' });
+    const { action } = req.body ?? {};
+    switch (action) {
+      case 'pause':
+        await session.pause();
+        break;
+      case 'resume':
+        await session.resume();
+        break;
+      case 'stop':
+        await session.stop();
+        break;
+      case 'next':
+        await session.next();
+        break;
+      case 'prev':
+        await session.prev();
+        break;
+      case 'seek':
+        await session.seek(req.body.positionMs ?? 0);
+        break;
+      case 'volume':
+        await session.setVolume(req.body.volume ?? 25);
+        break;
+      case 'loop_mode':
+        if (req.body.loopMode) await session.setLoopMode(req.body.loopMode);
+        break;
+      default:
+        return reply.code(400).send({ error: '未知控制指令' });
+    }
+    return { ok: true, player: session.getSnapshot() };
+  });
+
+  app.post<{
+    Params: { deviceId: string };
+    Body: {
+      op: 'append' | 'remove' | 'select' | 'clear';
+      tracks?: TrackCandidate[];
+      queueId?: string;
+      index?: number;
+    };
+  }>('/api/devices/:deviceId/queue', async (req, reply) => {
+    const session = playerManager.getSession(req.params.deviceId);
+    if (!session) return reply.code(404).send({ error: '设备不存在' });
+    const { op } = req.body ?? {};
+    if (op === 'append' && req.body.tracks) await session.appendTracks(req.body.tracks);
+    else if (op === 'remove' && req.body.queueId) await session.removeQueueItem(req.body.queueId);
+    else if (op === 'select' && typeof req.body.index === 'number') await session.selectIndex(req.body.index);
+    else if (op === 'clear') await session.clearQueue();
+    else return reply.code(400).send({ error: '无效队列操作' });
+    return { ok: true, player: session.getSnapshot() };
+  });
+
+  // ---- Search API ----
+
+  app.get<{ Querystring: { q?: string; mode?: 'song' | 'artist' } }>(
+    '/api/search',
+    async (req, reply) => {
+      const q = (req.query.q ?? '').trim();
+      if (!q) return reply.code(400).send({ error: '缺少搜索关键词 q' });
+      const results = await resolver.search(q, {
+        mode: req.query.mode ?? 'song',
+        budgetMs: 4000,
+        earlyReturnOnHighConfidence: false,
+      });
+      return { results };
+    }
+  );
+
+  // ---- Sources API ----
+
+  app.get('/api/sources', async () => ({
+    sources: sourceHost.listSummaries(),
+  }));
+
+  app.post<{ Body: { script?: string; url?: string } }>('/api/sources/lx', async (req, reply) => {
+    try {
+      const source = await sourceHost.importLxSource({
+        script: req.body?.script,
+        url: req.body?.url,
+      });
+      return reply.code(201).send({ source });
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+
+  app.post('/api/sources/alix', async (req, reply) => {
+    try {
+      const file = await req.file();
+      if (!file) return reply.code(400).send({ error: '请上传 .alix 文件' });
+      const buf = await file.toBuffer();
+      const source = await sourceHost.importAlixExtension(buf);
+      return reply.code(201).send({ source });
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+
+  app.patch<{
+    Params: { sourceId: string };
+    Body: { enabled?: boolean; priority?: number; configJson?: Record<string, unknown> };
+  }>('/api/sources/:sourceId', async (req, reply) => {
+    try {
+      const source = await sourceHost.patchSource(req.params.sourceId, req.body ?? {});
+      return { source };
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+
+  app.post<{ Params: { sourceId: string } }>('/api/sources/:sourceId/reload', async (req, reply) => {
+    try {
+      const source = await sourceHost.reloadSource(req.params.sourceId);
+      return { source };
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+
+  app.post<{ Params: { sourceId: string } }>('/api/sources/:sourceId/update', async (req, reply) => {
+    try {
+      const source = await sourceHost.updateSourceFromUrl(req.params.sourceId);
+      return { source };
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+
+  app.post<{
+    Body: { keyword?: string; quality?: Quality };
+  }>('/api/sources/test-all', async (req) => {
+    const reports = await resolver.testAllSources({
+      keyword: req.body?.keyword,
+      quality: req.body?.quality,
+    });
+    return { reports };
+  });
+
+  app.post<{
+    Params: { sourceId: string };
+    Body: { keyword?: string; quality?: Quality };
+  }>('/api/sources/:sourceId/test', async (req, reply) => {
+    try {
+      const report = await resolver.testSource(req.params.sourceId, {
+        keyword: req.body?.keyword,
+        quality: req.body?.quality,
+        probeUrl: true,
+      });
+      return report;
+    } catch (e) {
+      return reply.code(400).send({ ok: false, error: (e as Error).message });
+    }
+  });
+
+  app.delete<{ Params: { sourceId: string } }>('/api/sources/:sourceId', async (req, reply) => {
+    const ok = await sourceHost.removeSource(req.params.sourceId);
+    if (!ok) return reply.code(404).send({ error: '音源不存在' });
+    return { ok: true };
+  });
+
+  // ---- Playlists API ----
+
+  app.get('/api/playlists', async () => ({ playlists: db.listPlaylists() }));
+
+  app.post<{ Body: { name?: string } }>('/api/playlists', async (req, reply) => {
+    const playlist = db.createPlaylist(req.body?.name ?? '新建歌单');
+    return reply.code(201).send({ playlist });
+  });
+
+  app.get<{ Params: { playlistId: string } }>('/api/playlists/:playlistId', async (req, reply) => {
+    const playlist = db.getPlaylist(req.params.playlistId);
+    if (!playlist) return reply.code(404).send({ error: '歌单不存在' });
+    return { playlist };
+  });
+
+  app.patch<{ Params: { playlistId: string }; Body: { name?: string } }>(
+    '/api/playlists/:playlistId',
+    async (req, reply) => {
+      const playlist = db.renamePlaylist(req.params.playlistId, req.body?.name ?? '');
+      if (!playlist) return reply.code(404).send({ error: '歌单不存在' });
+      return { playlist };
+    }
+  );
+
+  app.delete<{ Params: { playlistId: string } }>(
+    '/api/playlists/:playlistId',
+    async (req, reply) => {
+      const ok = db.deletePlaylist(req.params.playlistId);
+      if (!ok) return reply.code(400).send({ error: '歌单不存在或为默认收藏不可删除' });
+      return { ok: true };
+    }
+  );
+
+  app.post<{ Params: { playlistId: string }; Body: { track?: TrackCandidate } }>(
+    '/api/playlists/:playlistId/tracks',
+    async (req, reply) => {
+      if (!req.body?.track) return reply.code(400).send({ error: '缺少 track' });
+      try {
+        const res = db.addTrackToPlaylist(req.params.playlistId, req.body.track);
+        return reply.code(201).send(res);
+      } catch (e) {
+        return reply.code(404).send({ error: (e as Error).message });
+      }
+    }
+  );
+
+  app.delete<{ Params: { playlistId: string; itemId: string } }>(
+    '/api/playlists/:playlistId/tracks/:itemId',
+    async (req, reply) => {
+      const ok = db.removeTrackFromPlaylist(req.params.playlistId, req.params.itemId);
+      if (!ok) return reply.code(404).send({ error: '曲目不存在' });
+      return { ok: true };
+    }
+  );
+
+  app.post<{ Params: { playlistId: string; deviceId: string } }>(
+    '/api/playlists/:playlistId/play/:deviceId',
+    async (req, reply) => {
+      const session = playerManager.getSession(req.params.deviceId);
+      if (!session) return reply.code(404).send({ error: '设备不存在' });
+      try {
+        await session.playPlaylistById(req.params.playlistId);
+        return { ok: true, player: session.getSnapshot() };
+      } catch (e) {
+        return reply.code(400).send({ error: (e as Error).message });
+      }
+    }
+  );
+
+  app.get<{ Params: { playlistId: string } }>(
+    '/api/playlists/:playlistId/export',
+    async (req, reply) => {
+      const pl = db.getPlaylist(req.params.playlistId);
+      if (!pl) return reply.code(404).send({ error: '歌单不存在' });
+      return {
+        format: 'xiaomusic-listen-playlist-v1',
+        name: pl.name,
+        exportedAt: Date.now(),
+        tracks: pl.tracks.map((t) => t.track),
+      };
+    }
+  );
+
+  app.post<{ Body: { name?: string; tracks?: TrackCandidate[] } }>(
+    '/api/playlists/import',
+    async (req, reply) => {
+      const name = req.body?.name?.trim() || '导入歌单';
+      const tracks = Array.isArray(req.body?.tracks) ? req.body.tracks : [];
+      const pl = db.createPlaylist(name);
+      for (const t of tracks) {
+        if (t && t.id && t.title && t.platform) {
+          db.addTrackToPlaylist(pl.id, t);
+        }
+      }
+      return reply.code(201).send({ playlist: db.getPlaylist(pl.id) });
+    }
+  );
+
+  // ---- Voice Rules, Logs, History & Settings ----
+
+  app.get('/api/voice/rules', async () => ({ rules: db.listVoiceRules() }));
+
+  app.post<{ Body: { intent: VoiceIntentType; pattern: string; priority?: number } }>(
+    '/api/voice/rules',
+    async (req, reply) => {
+      try {
+        const rule = db.createVoiceRule(req.body);
+        return reply.code(201).send({ rule });
+      } catch (e) {
+        return reply.code(400).send({ error: `无效规则: ${(e as Error).message}` });
+      }
+    }
+  );
+
+  app.patch<{
+    Params: { ruleId: string };
+    Body: Partial<{ intent: VoiceIntentType; pattern: string; enabled: boolean; priority: number }>;
+  }>('/api/voice/rules/:ruleId', async (req, reply) => {
+    try {
+      const rule = db.updateVoiceRule(req.params.ruleId, req.body ?? {});
+      if (!rule) return reply.code(404).send({ error: '规则不存在' });
+      return { rule };
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+
+  app.delete<{ Params: { ruleId: string } }>('/api/voice/rules/:ruleId', async (req, reply) => {
+    const ok = db.deleteVoiceRule(req.params.ruleId);
+    if (!ok) return reply.code(404).send({ error: '规则不存在' });
+    return { ok: true };
+  });
+
+  app.get('/api/voice/logs', async () => ({ logs: db.listVoiceLogs(80) }));
+
+  app.get('/api/history', async () => ({ history: db.listPlayHistory(80) }));
+
+  app.get('/api/settings', async () => ({
+    settings: db.getSettings(initialSettings),
+    cache: await audioCache.getStats(),
+    publicBaseUrl: config.publicBaseUrl,
+  }));
+
+  app.patch<{ Body: Partial<AppSettings> }>('/api/settings', async (req) => ({
+    settings: db.updateSettings(req.body ?? {}),
+  }));
+
+  app.post('/api/cache/clear', async () => {
+    await audioCache.clear();
+    db.purgeExpiredUrlCache();
+    return { ok: true, cache: await audioCache.getStats() };
+  });
+
+  // ---- Static Web UI SPA hosting ----
+  if (config.webDistDir && fs.existsSync(config.webDistDir)) {
+    await app.register(fastifyStatic, {
+      root: config.webDistDir,
+      prefix: '/',
+    });
+    app.setNotFoundHandler(async (req, reply) => {
+      if (req.url.startsWith('/api/') || req.url.startsWith('/s/') || req.url.startsWith('/agent/')) {
+        return reply.code(404).send({ error: 'Not Found' });
+      }
+      return reply.sendFile('index.html');
+    });
+  }
+
+  if (opts.startSources !== false) {
+    await sourceHost.startAll();
+  }
+
+  const cleanupTimer = setInterval(() => {
+    db.purgeExpiredSessions();
+    db.purgeExpiredUrlCache();
+    streamProxy.purgeExpired();
+  }, 10 * 60 * 1000);
+  cleanupTimer.unref();
+
+  const shutdown = async () => {
+    clearInterval(cleanupTimer);
+    playerManager.disposeAll();
+    gateway.close();
+    for (const c of webWss.clients) c.close();
+    webWss.close();
+    await sourceHost.stopAll();
+    await app.close();
+    db.close();
+  };
+
+  return {
+    app,
+    db,
+    auth,
+    gateway,
+    sourceHost,
+    resolver,
+    streamProxy,
+    playerManager,
+    audioCache,
+    generatedInitialPassword: generatedPassword,
+    shutdown,
+  };
+}

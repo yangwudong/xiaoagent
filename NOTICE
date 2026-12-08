@@ -1,0 +1,27 @@
+xiaomusic-listen
+Personal, non-commercial self-hosted music service for flashed XiaoAi speakers.
+This software does NOT bundle, host, or distribute any music sources or copyrighted audio.
+
+================================================================================
+Third-Party Notices
+================================================================================
+
+1. lx-music-desktop (Metadata Search Adapters)
+   Source: https://github.com/lyswhut/lx-music-desktop
+   License: Apache License 2.0, subject to the upstream project's additional
+            Project Agreement (non-commercial personal use; any temporary
+            cached copyrighted data must be purged within 24 hours).
+   Scope:   Metadata search request/parser logic in
+            packages/server/src/search/platforms/{kw,tx,wy,kg,mg}.ts
+            was adapted from lx-music-desktop's musicSdk search modules,
+            modified for Node.js 26 ESM/TypeScript without Electron dependencies.
+
+2. any-listen (Extension Interface Compatibility)
+   This project does NOT include any code from any-listen.
+   packages/server/src/sources/alix-* implements an independent host runtime
+   compatible with the public extension manifest/API interface only.
+
+3. open-xiaoai
+   This project does NOT include code from open-xiaoai.
+   Users who flash their XiaoAi speakers using open-xiaoai patch firmware
+   remain subject to open-xiaoai's MIT license and user agreement.

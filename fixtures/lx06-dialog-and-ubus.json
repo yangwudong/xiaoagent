@@ -1,0 +1,39 @@
+{
+  "description": "Anonymized LX06 (ROM 1.94.13) instruction.log and ubus listen event fixtures captured during hardware verification",
+  "musicRequestDialog": [
+    {
+      "header": { "dialog_id": "dlg-music-01", "id": "ins-01", "namespace": "SpeechRecognizer", "name": "RecognizeResult" },
+      "payload": { "is_final": false, "results": [{ "text": "播放歌曲周杰" }] }
+    },
+    {
+      "header": { "dialog_id": "dlg-music-01", "id": "ins-02", "namespace": "SpeechRecognizer", "name": "RecognizeResult" },
+      "payload": { "is_final": true, "results": [{ "text": "小爱同学，播放歌曲 周杰伦 晴天！" }] }
+    },
+    {
+      "header": { "dialog_id": "dlg-music-01", "id": "ins-03", "namespace": "SpeechSynthesizer", "name": "Speak" },
+      "payload": { "text": "好呢，请听晴天 试听版，手机打开小米音箱APP，开通音乐会员听全曲。" }
+    },
+    {
+      "header": { "dialog_id": "dlg-music-01", "id": "ins-04", "namespace": "AudioPlayer", "name": "Play" },
+      "payload": { "audio_items": [{ "item_id": { "audio_id": "608141617723281" } }] }
+    },
+    {
+      "header": { "dialog_id": "dlg-music-01", "id": "ins-05", "namespace": "Dialog", "name": "Finish" },
+      "payload": {}
+    }
+  ],
+  "weatherDialog": [
+    {
+      "header": { "dialog_id": "dlg-weather-01", "id": "ins-w1", "namespace": "SpeechRecognizer", "name": "RecognizeResult" },
+      "payload": { "is_final": true, "results": [{ "text": "今天天气怎么样" }] }
+    },
+    {
+      "header": { "dialog_id": "dlg-weather-01", "id": "ins-w2", "namespace": "SpeechSynthesizer", "name": "SpeakStream" },
+      "payload": { "text": "气温10度到27度，空气质量优。" }
+    },
+    {
+      "header": { "dialog_id": "dlg-weather-01", "id": "ins-w3", "namespace": "Dialog", "name": "Finish" },
+      "payload": {}
+    }
+  ]
+}

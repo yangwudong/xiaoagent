@@ -1,0 +1,22 @@
+[package]
+name = "xiaomusic-speaker-agent"
+version = "0.1.0"
+edition = "2021"
+description = "Minimal event-driven WebSocket agent for flashed XiaoAi LX06 speakers"
+
+[dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.44", features = ["rt", "macros", "net", "process", "time", "sync", "io-util", "fs", "signal"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "handshake"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+inotify = { version = "0.11", default-features = false }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

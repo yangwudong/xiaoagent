@@ -1,0 +1,28 @@
+services:
+  xiaomusic-listen:
+    image: ghcr.io/yangwudong/xiaomusic-listen:latest
+    container_name: xiaomusic-listen
+    restart: unless-stopped
+    # ADR-001 §4: bridge network + port mapping (speakers connect outbound to NAS)
+    ports:
+      - "3000:3000"
+    environment:
+      # REQUIRED: LAN URL reachable by your XiaoAi speakers (never 127.0.0.1)
+      PUBLIC_BASE_URL: "http://192.168.1.100:3000"
+      # Optional: omit on first boot to auto-generate a random password printed in container logs
+      # ADMIN_PASSWORD: "change-me-strong-password"
+      PORT: "3000"
+      DATA_DIR: "/data"
+      MAX_SOURCES: "10"
+      CACHE_MAX_MB: "2048"
+      ALLOW_PRIVATE_NETWORK: "false"
+    volumes:
+      - ./data:/data
+    # ADR-001 §3: Container hardening is the true security boundary
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

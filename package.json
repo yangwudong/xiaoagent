@@ -1,0 +1,25 @@
+{
+  "name": "xiaomusic-listen",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "protocol:gen": "pnpm --filter @xiaomusic-listen/protocol generate",
+    "protocol:check": "pnpm --filter @xiaomusic-listen/protocol check",
+    "build": "pnpm --filter @xiaomusic-listen/protocol build && pnpm --filter @xiaomusic-listen/shared build && pnpm --filter @xiaomusic-listen/server build && pnpm --filter @xiaomusic-listen/web build",
+    "test": "pnpm protocol:check && pnpm --filter @xiaomusic-listen/server test",
+    "typecheck": "pnpm --filter @xiaomusic-listen/protocol typecheck && pnpm --filter @xiaomusic-listen/shared typecheck && pnpm --filter @xiaomusic-listen/server typecheck && pnpm --filter @xiaomusic-listen/web typecheck",
+    "dev:server": "pnpm --filter @xiaomusic-listen/server dev",
+    "dev:web": "pnpm --filter @xiaomusic-listen/web dev"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "better-sqlite3",
+      "esbuild"
+    ]
+  }
+}

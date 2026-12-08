@@ -1,0 +1,53 @@
+import path from 'node:path';
+
+export interface ServerConfig {
+  host: string;
+  port: number;
+  dataDir: string;
+  publicBaseUrl: string;
+  adminPasswordEnv: string | null;
+  maxSources: number;
+  cacheMaxMb: number;
+  allowPrivateNetworkDefault: boolean;
+  webDistDir: string | null;
+  localTestAudioDir: string | null;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
+  const publicBaseUrlRaw = (env.PUBLIC_BASE_URL ?? '').trim();
+  if (!publicBaseUrlRaw) {
+    throw new Error(
+      'PUBLIC_BASE_URL is required (e.g. http://192.168.1.100:3000) per ADR-001 §4; refusing to guess LAN IP.'
+    );
+  }
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(publicBaseUrlRaw);
+  } catch {
+    throw new Error(`PUBLIC_BASE_URL is not a valid URL: ${publicBaseUrlRaw}`);
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    throw new Error(`PUBLIC_BASE_URL must use http:// or https://: ${publicBaseUrlRaw}`);
+  }
+
+  const port = Number(env.PORT ?? '3000');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid PORT: ${env.PORT}`);
+  }
+
+  const maxSources = Number(env.MAX_SOURCES ?? '10');
+  const cacheMaxMb = Number(env.CACHE_MAX_MB ?? '2048');
+
+  return {
+    host: env.HOST ?? '0.0.0.0',
+    port,
+    dataDir: path.resolve(env.DATA_DIR ?? './data'),
+    publicBaseUrl: publicBaseUrlRaw.replace(/\/+$/, ''),
+    adminPasswordEnv: env.ADMIN_PASSWORD?.trim() || null,
+    maxSources: Number.isFinite(maxSources) && maxSources > 0 ? maxSources : 10,
+    cacheMaxMb: Number.isFinite(cacheMaxMb) && cacheMaxMb > 0 ? cacheMaxMb : 2048,
+    allowPrivateNetworkDefault: env.ALLOW_PRIVATE_NETWORK === 'true',
+    webDistDir: env.WEB_DIST_DIR ? path.resolve(env.WEB_DIST_DIR) : null,
+    localTestAudioDir: env.LOCAL_TEST_AUDIO_DIR ? path.resolve(env.LOCAL_TEST_AUDIO_DIR) : null,
+  };
+}

@@ -1,0 +1,5 @@
+packages:
+  - "packages/protocol"
+  - "packages/shared"
+  - "packages/server"
+  - "packages/web"
