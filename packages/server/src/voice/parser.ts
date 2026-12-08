@@ -134,7 +134,7 @@ export function parseVoiceUtterance(
   }
 
   // 2.3 播歌手
-  m = /^播放歌手\s*(.+?)(?:的歌)?$/.exec(contentNorm);
+  m = /^播放歌手\s*(.+?)(?:的歌曲?)?$/.exec(contentNorm);
   if (m) {
     return {
       intent: 'play_artist',
@@ -144,11 +144,11 @@ export function parseVoiceUtterance(
     };
   }
 
-  // 2.4 点歌 (if argument ends with "的歌", redirect to play_artist)
+  // 2.4 点歌 (if argument ends with "的歌"/"的歌曲", redirect to play_artist)
   m = /^(?:播放歌曲|放歌曲|点歌|放一首|来一首)\s*(.+)$/.exec(contentNorm);
   if (m) {
     const arg = m[1].trim();
-    const artistSuffix = /^(.+?)的歌$/.exec(arg);
+    const artistSuffix = /^(.+?)的歌曲?$/.exec(arg);
     if (artistSuffix && artistSuffix[1].trim().length > 0) {
       return {
         intent: 'play_artist',
@@ -165,8 +165,8 @@ export function parseVoiceUtterance(
     };
   }
 
-  // 2.5 播歌手（口语）
-  m = /^(?:我想听|听|播放|放)\s*(?:一些|几首|点)?\s*(.+?)的歌$/.exec(contentNorm);
+  // 2.5 播歌手（口语：支持「播放周杰伦的歌」「播放周杰伦的歌曲」「听周杰伦的歌」等）
+  m = /^(?:我想听|听|播放|放)\s*(?:一些|几首|点)?\s*(.+?)的歌曲?$/.exec(contentNorm);
   if (m) {
     return {
       intent: 'play_artist',
@@ -222,9 +222,32 @@ export interface ParsedInstruction {
   namespace: string;
   name: string;
   finalAsrText?: string;
+  partialAsrText?: string;
   isSpeak?: boolean;
   isCloudPlay?: boolean;
   isDialogFinish?: boolean;
+}
+
+/**
+ * Checks whether a streaming partial ASR transcript (`is_final: false`) already indicates
+ * a music command prefix, allowing early `mute_guard` pre-arming BEFORE XiaoAi cloud starts TTS.
+ */
+export function shouldPreMuteOnPartial(
+  rawPartial: string,
+  opts: { looseMode?: boolean; looseBlacklist?: string[] }
+): boolean {
+  const norm = normalizeForContent(rawPartial);
+  if (!norm) return false;
+  const blacklist = opts.looseBlacklist ?? DEFAULT_LOOSE_BLACKLIST;
+  if (blacklist.some((kw) => kw && norm.includes(kw))) return false;
+
+  if (/^(?:播放歌曲|放歌曲|点歌|放一首|来一首|播放歌手|播放歌单|放歌单)/.test(norm)) {
+    return true;
+  }
+  if (opts.looseMode && /^(?:播放|放)\S+/.test(norm)) {
+    return true;
+  }
+  return false;
 }
 
 export function parseXiaoaiInstruction(rawObj: unknown): ParsedInstruction | null {
@@ -246,15 +269,15 @@ export function parseXiaoaiInstruction(rawObj: unknown): ParsedInstruction | nul
     name: header.name,
   };
 
-  if (
-    header.namespace === 'SpeechRecognizer' &&
-    header.name === 'RecognizeResult' &&
-    payload.is_final === true
-  ) {
+  if (header.namespace === 'SpeechRecognizer' && header.name === 'RecognizeResult') {
     const results = payload.results as Array<{ text?: string }> | undefined;
     const text = results?.[0]?.text;
     if (typeof text === 'string' && text.trim()) {
-      out.finalAsrText = text.trim();
+      if (payload.is_final === true) {
+        out.finalAsrText = text.trim();
+      } else {
+        out.partialAsrText = text.trim();
+      }
     }
   } else if (
     header.namespace === 'SpeechSynthesizer' &&

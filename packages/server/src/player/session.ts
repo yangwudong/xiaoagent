@@ -12,7 +12,11 @@ import type { DeviceAdapter } from '../device/adapter.js';
 import type { MusicResolver } from '../resolver/index.js';
 import { isHighConfidenceMatch } from '../resolver/matcher.js';
 import type { StreamProxy } from '../stream/proxy.js';
-import { parseVoiceUtterance, parseXiaoaiInstruction } from '../voice/parser.js';
+import {
+  parseVoiceUtterance,
+  parseXiaoaiInstruction,
+  shouldPreMuteOnPartial,
+} from '../voice/parser.js';
 import {
   createInitialPlayerState,
   reducePlayer,
@@ -58,6 +62,7 @@ export class SpeakerSession {
     { sourceId: string; platform: string; trackId: string; quality: import('@xiaoagent/shared').Quality }
   >();
   private failedSourcesForItem = new Map<string, Set<string>>();
+  private preMutedDialogId: string | null = null;
   private unsubscribers: Array<() => void> = [];
 
   constructor(
@@ -430,6 +435,12 @@ export class SpeakerSession {
     }
 
     if (parsed.isDialogFinish) {
+      if (this.preMutedDialogId && this.preMutedDialogId === parsed.dialogId) {
+        this.preMutedDialogId = null;
+        if (!this.state.protectionWindow) {
+          void this.deps.adapter.muteGuard(false).catch(() => {});
+        }
+      }
       await this.enqueue(() =>
         this.dispatch({
           type: 'XIAOAI_DIALOG_ACTIVITY',
@@ -438,6 +449,25 @@ export class SpeakerSession {
           now,
         })
       );
+      return;
+    }
+
+    // Fast streaming pre-mute: arm mute_guard as soon as partial ASR starts with "播放..."
+    // so XiaoAi cloud TTS is already silenced before is_final even finishes.
+    if (parsed.partialAsrText && parsed.dialogId) {
+      const latestDev = this.deps.db.getDevice(this.device.id) ?? this.device;
+      const settings = this.deps.db.getSettings();
+      if (
+        latestDev.interruptLevel === 'tier1' &&
+        this.preMutedDialogId !== parsed.dialogId &&
+        shouldPreMuteOnPartial(parsed.partialAsrText, {
+          looseMode: latestDev.looseMode,
+          looseBlacklist: settings.looseModeBlacklist,
+        })
+      ) {
+        this.preMutedDialogId = parsed.dialogId;
+        void this.deps.adapter.muteGuard(true, 4000).catch(() => {});
+      }
       return;
     }
 
@@ -467,6 +497,11 @@ export class SpeakerSession {
     this.deps.onVoiceLog(logRec);
 
     if (!matched) {
+      // If we pre-muted on partial ASR (e.g. user said "播放新闻"), immediately unmute!
+      if (this.preMutedDialogId && this.preMutedDialogId === parsed.dialogId) {
+        this.preMutedDialogId = null;
+        await this.deps.adapter.muteGuard(false).catch(() => {});
+      }
       // Non-music dialog activity (used for preempted attribution if music gets interrupted)
       await this.enqueue(() =>
         this.dispatch({
@@ -477,6 +512,10 @@ export class SpeakerSession {
         })
       );
       return;
+    }
+
+    if (this.preMutedDialogId === parsed.dialogId) {
+      this.preMutedDialogId = null;
     }
 
     // Handle control intents (active gate already checked)

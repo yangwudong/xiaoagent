@@ -134,7 +134,7 @@ export class AppDatabase {
         agent_version TEXT,
         quality_pref_json TEXT NOT NULL,
         interrupt_level TEXT NOT NULL DEFAULT 'tier1',
-        loose_mode INTEGER NOT NULL DEFAULT 0,
+        loose_mode INTEGER NOT NULL DEFAULT 1,
         auto_append_artist INTEGER NOT NULL DEFAULT 1,
         volume INTEGER NOT NULL DEFAULT 25,
         loop_mode TEXT NOT NULL DEFAULT 'list',

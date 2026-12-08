@@ -278,7 +278,7 @@ export class MusicResolver {
     const keyword = opts.keyword?.trim() || '周杰伦 晴天';
     const probeUrl = opts.probeUrl !== false;
     const platformsToTest = Object.entries(summary.declaredSources)
-      .filter(([, cap]) => cap.actions.includes('musicUrl'))
+      .filter(([plat, cap]) => plat !== 'local' && cap.actions.includes('musicUrl'))
       .map(([plat, cap]) => ({ plat, cap }));
 
     if (platformsToTest.length === 0) {

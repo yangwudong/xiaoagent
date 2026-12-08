@@ -214,7 +214,8 @@ export function scoreAndRankCandidates(
 export function isHighConfidenceMatch(scored: ScoredCandidate | undefined): boolean {
   if (!scored) return false;
   if (scored.track.durationSec !== undefined && scored.track.durationSec < 30) return false;
-  return scored.score >= 85;
+  // Exact single-title match ("晴天") scores 65 + 5 = 70; artist+title exact scores 100+.
+  return scored.score >= 70;
 }
 
 /**

@@ -274,8 +274,17 @@ function initScript(msg) {
     btoa: (s) => Buffer.from(String(s), 'binary').toString('base64'),
     console: {
       log: (...args) => sendIpc({ type: 'log', level: 'info', message: args.map(String).join(' ') }),
+      info: (...args) => sendIpc({ type: 'log', level: 'info', message: args.map(String).join(' ') }),
+      debug: (...args) => sendIpc({ type: 'log', level: 'info', message: args.map(String).join(' ') }),
       warn: (...args) => sendIpc({ type: 'log', level: 'warn', message: args.map(String).join(' ') }),
       error: (...args) => sendIpc({ type: 'log', level: 'error', message: args.map(String).join(' ') }),
+      group: () => {},
+      groupCollapsed: () => {},
+      groupEnd: () => {},
+      time: () => {},
+      timeEnd: () => {},
+      table: () => {},
+      dir: () => {},
     },
   };
   sandbox.globalThis = sandbox;

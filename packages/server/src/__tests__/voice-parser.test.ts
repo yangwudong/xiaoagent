@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseVoiceUtterance, parseXiaoaiInstruction } from '../voice/parser.js';
+import {
+  parseVoiceUtterance,
+  parseXiaoaiInstruction,
+  shouldPreMuteOnPartial,
+} from '../voice/parser.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -30,6 +34,7 @@ describe('Voice Utterance Parser (ADR-004 §2.2 table)', () => {
       '我想听周杰伦的歌。',
       '放点周杰伦的歌',
       '播放周杰伦的歌',
+      '播放周杰伦的歌曲',
       '放一首周杰伦的歌',
       '播放歌手 周杰伦',
     ]) {
@@ -80,7 +85,7 @@ describe('Voice Utterance Parser (ADR-004 §2.2 table)', () => {
     }
   });
 
-  it('handles looseMode with blacklist', () => {
+  it('handles looseMode with blacklist and partial ASR pre-mute', () => {
     expect(
       parseVoiceUtterance('播放周杰伦的晴天', { activeControl: false, looseMode: true })
     ).toMatchObject({
@@ -89,11 +94,24 @@ describe('Voice Utterance Parser (ADR-004 §2.2 table)', () => {
       isLoose: true,
     });
     expect(
+      parseVoiceUtterance('小爱同学，播放晴天', { activeControl: false, looseMode: true })
+    ).toMatchObject({
+      intent: 'play_song',
+      arg: '晴天',
+      isLoose: true,
+    });
+    expect(
       parseVoiceUtterance('播放郭德纲的相声', { activeControl: false, looseMode: true })
     ).toBeNull();
     expect(
       parseVoiceUtterance('播放晚间新闻', { activeControl: false, looseMode: true })
     ).toBeNull();
+
+    // Streaming partial ASR pre-mute
+    expect(shouldPreMuteOnPartial('小爱同学，播放晴', { looseMode: true })).toBe(true);
+    expect(shouldPreMuteOnPartial('播放歌曲周杰', { looseMode: false })).toBe(true);
+    expect(shouldPreMuteOnPartial('播放晚间新闻', { looseMode: true })).toBe(false);
+    expect(shouldPreMuteOnPartial('今天天气', { looseMode: true })).toBe(false);
   });
 
   it('parses recorded LX06 instruction.log fixtures accurately', () => {
