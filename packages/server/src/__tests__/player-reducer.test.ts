@@ -88,7 +88,7 @@ describe('Pure Player State Machine Reducer (ADR-004 §4 & §5)', () => {
       makeItem('1', '晴天'),
       makeItem('2', '七里香'),
     ]);
-    // Case A: streamReadToEnd flag set even when firmware omits positionMs
+    // Case A: streamReadToEnd flag set near end of track -> natural advance
     const r1 = reducePlayer(playing, { type: 'STREAM_READ_TO_END', audioId: playing.currentAudioId! });
     const r2 = reducePlayer(r1.state, {
       type: 'PLAY_STATUS_EVENT',
@@ -98,6 +98,23 @@ describe('Pure Player State Machine Reducer (ADR-004 §4 & §5)', () => {
     expect(r2.state.phase).toBe('loading');
     expect(r2.state.currentIndex).toBe(1);
     expect(r2.effects.some((e) => e.type === 'RESOLVE_AND_PUSH_CURRENT')).toBe(true);
+
+    // Case B: libvlc buffered the whole 240s track in 10s (streamReadToEnd=true early),
+    // then user asks XiaoAi weather at t=30s -> must enter preempted, NOT skip to next track!
+    const earlyBuf = reducePlayer(playing, { type: 'STREAM_READ_TO_END', audioId: playing.currentAudioId! }).state;
+    const withDialog = reducePlayer(earlyBuf, {
+      type: 'XIAOAI_DIALOG_ACTIVITY',
+      dialogId: 'dlg-weather-2',
+      isFinish: false,
+      now: 30_000,
+    }).state;
+    const interrupted = reducePlayer(withDialog, {
+      type: 'PLAY_STATUS_EVENT',
+      status: { status: 0, audioId: playing.currentAudioId, positionMs: 20_000, durationMs: 240_000 },
+      now: 31_000,
+    });
+    expect(interrupted.state.phase).toBe('preempted');
+    expect(interrupted.state.currentIndex).toBe(0);
   });
 
   it('enters preempted when interrupted within 10s of XiaoAi dialog and resumes on Dialog/Finish', () => {

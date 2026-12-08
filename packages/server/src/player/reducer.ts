@@ -46,6 +46,7 @@ export interface PlayerState {
   restartingAivs: boolean;
   protectionWindow: ProtectionWindow | null;
   streamReadToEnd: boolean;
+  playStartedAtMs: number;
 }
 
 export type PlayerEvent =
@@ -134,6 +135,7 @@ export function createInitialPlayerState(init: {
     restartingAivs: false,
     protectionWindow: null,
     streamReadToEnd: false,
+    playStartedAtMs: 0,
   };
 }
 
@@ -211,6 +213,7 @@ function advanceOrStop(
       currentToken: null,
       positionMs: 0,
       streamReadToEnd: false,
+      playStartedAtMs: 0,
     };
   }
   const { epoch, audioSeq, audioId } = nextEpochAudio(state);
@@ -230,6 +233,7 @@ function advanceOrStop(
     expectedChange: { status: 1, untilMs: now + EXPECTED_WINDOW_MS },
     midPlayRetried: false,
     streamReadToEnd: false,
+    playStartedAtMs: 0,
     watchdogMismatches: 0,
   };
 }
@@ -346,6 +350,7 @@ export function reducePlayer(
           consecutiveFailures: 0,
           midPlayRetried: false,
           streamReadToEnd: false,
+          playStartedAtMs: 0,
           watchdogMismatches: 0,
         },
         effects,
@@ -564,6 +569,7 @@ export function reducePlayer(
             expectedChange: null,
             protectionWindow: null,
             watchdogMismatches: 0,
+            playStartedAtMs: event.now,
           },
           effects,
         };
@@ -610,10 +616,16 @@ export function reducePlayer(
 
       // Handle status=0 while playing
       if (s.status === 0 && state.phase === 'playing') {
-        // Rule 4: Natural track end (positionMs >= durationMs - 3s OR stream-proxy read to end)
+        // Rule 4: Natural track end.
+        // Note: libvlc buffers an entire ~3min MP3 in ~10s, setting streamReadToEnd=true early.
+        // Only treat streamReadToEnd as natural end when elapsed playback time plausibly matches duration!
         const nearEndByPosition =
           durationMs > 0 && positionMs > 0 && positionMs >= durationMs - 3000;
-        if (nearEndByPosition || state.streamReadToEnd) {
+        const elapsedMs = state.playStartedAtMs > 0 ? Math.max(0, event.now - state.playStartedAtMs) : 0;
+        const plausibleElapsed =
+          durationMs <= 0 ||
+          elapsedMs >= Math.min(Math.floor(durationMs * 0.85), Math.max(0, durationMs - 10_000));
+        if (nearEndByPosition || (state.streamReadToEnd && plausibleElapsed)) {
           const advanced = advanceOrStop(
             { ...state, volume, positionMs, durationMs },
             'natural',

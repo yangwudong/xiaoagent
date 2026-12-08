@@ -204,6 +204,11 @@ export class StreamProxy {
     return false;
   }
 
+  hasServedBytes(token: string): boolean {
+    const rec = this.tokens.get(token);
+    return Boolean(rec && rec.maxByteServed >= 0);
+  }
+
   purgeExpired(): void {
     const now = Date.now();
     for (const [k, rec] of this.tokens) {

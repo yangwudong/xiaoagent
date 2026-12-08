@@ -50,6 +50,7 @@ export class SpeakerSession {
   private state: PlayerState;
   private commandChain: Promise<void> = Promise.resolve();
   private loadingTimer: NodeJS.Timeout | null = null;
+  private confirmPlayTimer: NodeJS.Timeout | null = null;
   private watchdogTimer: NodeJS.Timeout | null = null;
   private preemptedTimer: NodeJS.Timeout | null = null;
   private protectionTimer: NodeJS.Timeout | null = null;
@@ -122,11 +123,13 @@ export class SpeakerSession {
 
   private clearTimers(): void {
     if (this.loadingTimer) clearTimeout(this.loadingTimer);
+    if (this.confirmPlayTimer) clearTimeout(this.confirmPlayTimer);
     if (this.watchdogTimer) clearInterval(this.watchdogTimer);
     if (this.preemptedTimer) clearTimeout(this.preemptedTimer);
     if (this.protectionTimer) clearTimeout(this.protectionTimer);
     if (this.prefetchTimer) clearTimeout(this.prefetchTimer);
     this.loadingTimer = null;
+    this.confirmPlayTimer = null;
     this.watchdogTimer = null;
     this.preemptedTimer = null;
     this.protectionTimer = null;
@@ -182,16 +185,63 @@ export class SpeakerSession {
   }
 
   private syncTimers(prevPhase: string, next: PlayerState): void {
-    // Loading 8s timeout (ADR-004 §4.4)
+    // Loading confirmation (1.5s after push) + 8s timeout (ADR-004 §4.4).
+    // LX06 mediaplayer does NOT emit play_status_broadcast_event when REPLACE_ALL replaces
+    // an already-playing track (status 1 -> 1), so we proactively confirm via getStatus().
     if (next.phase === 'loading' && next.currentAudioId) {
-      if (this.loadingTimer) clearTimeout(this.loadingTimer);
       const audioId = next.currentAudioId;
+      const token = next.currentToken;
+
+      if (token && !this.confirmPlayTimer) {
+        this.confirmPlayTimer = setTimeout(() => {
+          this.confirmPlayTimer = null;
+          if (this.state.phase !== 'loading' || this.state.currentAudioId !== audioId) return;
+          if (!this.deps.adapter.isOnline()) return;
+          void this.deps.adapter
+            .getStatus()
+            .then((status) => {
+              if (status.status === 1) {
+                return this.enqueue(() =>
+                  this.dispatch({ type: 'PLAY_STATUS_EVENT', status, now: Date.now() })
+                );
+              }
+            })
+            .catch(() => {});
+        }, 1500);
+      }
+
+      if (this.loadingTimer) clearTimeout(this.loadingTimer);
       this.loadingTimer = setTimeout(() => {
-        void this.enqueue(() => this.dispatch({ type: 'LOADING_TIMEOUT', audioId, now: Date.now() }));
+        this.loadingTimer = null;
+        void (async () => {
+          // Before declaring timeout, double-check live device status so a running track is never killed!
+          if (this.deps.adapter.isOnline()) {
+            try {
+              const status = await this.deps.adapter.getStatus();
+              const isForeign =
+                Boolean(status.audioId && audioId && status.audioId !== audioId);
+              if (status.status === 1 && !isForeign) {
+                await this.enqueue(() =>
+                  this.dispatch({ type: 'PLAY_STATUS_EVENT', status, now: Date.now() })
+                );
+                return;
+              }
+            } catch {
+              // fall through to LOADING_TIMEOUT
+            }
+          }
+          await this.enqueue(() => this.dispatch({ type: 'LOADING_TIMEOUT', audioId, now: Date.now() }));
+        })();
       }, LOADING_TIMEOUT_MS);
-    } else if (this.loadingTimer) {
-      clearTimeout(this.loadingTimer);
-      this.loadingTimer = null;
+    } else {
+      if (this.loadingTimer) {
+        clearTimeout(this.loadingTimer);
+        this.loadingTimer = null;
+      }
+      if (this.confirmPlayTimer) {
+        clearTimeout(this.confirmPlayTimer);
+        this.confirmPlayTimer = null;
+      }
     }
 
     // 30s Watchdog while playing (ADR-004 §4.3)
