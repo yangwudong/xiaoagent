@@ -6,7 +6,7 @@ import type {
   PlaylistDetail,
   PlaylistSummary,
 } from '@xiaoagent/shared';
-import { api, platformLabel } from '../api';
+import { api, platformStyle } from '../api';
 
 const props = defineProps<{
   devices: DeviceWithPlayer[];
@@ -218,8 +218,15 @@ async function importPlaylist(ev: Event) {
               <span class="mr-2 text-xs text-slate-500">{{ i + 1 }}.</span>
               <span class="text-white">{{ t.track.title }}</span>
               <span class="text-xs text-slate-400"> - {{ t.track.artist }}</span>
-              <span class="ml-2 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                {{ platformLabel(t.track.platform) }}
+              <span
+                class="ml-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                :class="platformStyle(t.track.platform).badgeClass"
+              >
+                <span
+                  class="h-1.5 w-1.5 rounded-full"
+                  :style="{ backgroundColor: platformStyle(t.track.platform).dot }"
+                />
+                {{ platformStyle(t.track.platform).name }}
               </span>
             </div>
             <button class="text-xs text-slate-500 hover:text-rose-400" @click="removeTrack(t.itemId)">

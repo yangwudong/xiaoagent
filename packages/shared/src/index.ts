@@ -56,6 +56,19 @@ export interface DeviceConfig {
   lastSeenAt: number | null;
 }
 
+export interface DeviceTelemetry {
+  remoteIp: string | null;
+  connectedAt: number | null;
+  lastRttMs: number | null;
+  lastEventAt: number | null;
+  lastResolveMs: number | null;
+  eventSeq: number;
+  seqGaps: number;
+  reconnectCount: number;
+  proto: number | null;
+  bootId: string | null;
+}
+
 export interface PlayerSnapshot {
   deviceId: string;
   online: boolean;
@@ -73,6 +86,7 @@ export interface PlayerSnapshot {
   alert: string | null;
   currentQuality: Quality | null;
   currentSourceName: string | null;
+  telemetry?: DeviceTelemetry;
 }
 
 export interface DeviceWithPlayer extends DeviceConfig {

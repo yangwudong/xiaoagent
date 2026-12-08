@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import type { SourceSummary, SourceTestReport } from '@xiaoagent/shared';
-import { api, platformLabel } from '../api';
+import { api, platformStyle } from '../api';
 
 defineProps<{
   sources: SourceSummary[];
@@ -287,9 +287,14 @@ async function deleteSource(id: string) {
               <span
                 v-for="(cap, plat) in s.declaredSources"
                 :key="plat"
-                class="rounded bg-slate-950 px-2 py-0.5 text-[11px] text-slate-300"
+                class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px]"
+                :class="platformStyle(String(plat)).badgeClass"
               >
-                {{ platformLabel(String(plat)) }}: {{ cap.qualitys.join('/') || cap.actions.join(',') }}
+                <span
+                  class="h-1.5 w-1.5 rounded-full"
+                  :style="{ backgroundColor: platformStyle(String(plat)).dot }"
+                />
+                {{ platformStyle(String(plat)).name }}: {{ cap.qualitys.join('/') || cap.actions.join(',') }}
               </span>
             </div>
           </div>
@@ -352,7 +357,7 @@ async function deleteSource(id: string) {
               :class="p.ok ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'"
               :title="p.error || `${p.trackTitle ?? ''} HTTP ${p.httpStatus ?? '-'}`"
             >
-              {{ platformLabel(p.platform) }} {{ p.ok ? `✓ ${p.latencyMs}ms (${p.quality})` : `✗ ${p.error}` }}
+              {{ platformStyle(p.platform).name }} {{ p.ok ? `✓ ${p.latencyMs}ms (${p.quality})` : `✗ ${p.error}` }}
             </span>
           </div>
         </div>

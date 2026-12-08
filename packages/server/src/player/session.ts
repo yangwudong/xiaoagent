@@ -67,6 +67,7 @@ export class SpeakerSession {
   >();
   private failedSourcesForItem = new Map<string, Set<string>>();
   private preMutedDialogId: string | null = null;
+  private lastResolveMs: number | null = null;
   private unsubscribers: Array<() => void> = [];
 
   constructor(
@@ -93,7 +94,15 @@ export class SpeakerSession {
   }
 
   getSnapshot(): PlayerSnapshot {
-    return toPlayerSnapshot(this.state);
+    const snap = toPlayerSnapshot(this.state);
+    const tel = this.deps.adapter.getTelemetry();
+    return {
+      ...snap,
+      telemetry: {
+        ...tel,
+        lastResolveMs: this.lastResolveMs,
+      },
+    };
   }
 
   getDeviceWithPlayer(): DeviceWithPlayer {
@@ -148,6 +157,12 @@ export class SpeakerSession {
       adapter.onConnection((connState, snapshot) => {
         if (connState === 'online' && snapshot) {
           void this.enqueue(() => this.dispatch({ type: 'AGENT_ONLINE', snapshot, now: Date.now() }));
+          // Measure initial RTT right after hello so the home UI shows real latency immediately
+          setTimeout(() => {
+            if (this.deps.adapter.isOnline()) {
+              void this.ping().catch(() => {});
+            }
+          }, 500);
         } else if (connState === 'offline') {
           void this.enqueue(() => this.dispatch({ type: 'AGENT_OFFLINE', now: Date.now() }));
         }
@@ -424,6 +439,7 @@ export class SpeakerSession {
 
         try {
           // ADR-003 §4.3: ALWAYS complete resolution BEFORE pushing to speaker!
+          const resolveT0 = Date.now();
           const extraCandidates = this.lastSearchCandidates.get(currentItem.queueId) ?? [];
           const { track, stream } = await resolver.resolveWithCrossPlatformFallback(
             currentItem.track,
@@ -435,6 +451,7 @@ export class SpeakerSession {
               bypassCache: Boolean(eff.isFallback),
             }
           );
+          this.lastResolveMs = Date.now() - resolveT0;
 
           // ADR-004 §3.2: if Tier 2 restart_aivs is running in parallel, wait for mediaplayer readiness before pushing
           if (this.tier2ReadyPromise) {
@@ -890,5 +907,15 @@ export class SpeakerSession {
 
   setLoopMode(loopMode: LoopMode): Promise<void> {
     return this.enqueue(() => this.dispatch({ type: 'USER_SET_LOOP_MODE', loopMode }));
+  }
+
+  async ping(): Promise<PlayerSnapshot> {
+    if (this.deps.adapter.isOnline()) {
+      const status = await this.deps.adapter.getStatus();
+      await this.enqueue(() => this.dispatch({ type: 'WATCHDOG_STATUS', status, now: Date.now() }));
+    }
+    const snap = this.getSnapshot();
+    this.deps.onPlayerUpdate(this.device.id, snap);
+    return snap;
   }
 }

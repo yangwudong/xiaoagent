@@ -1,8 +1,10 @@
 import type { DeviceStatus, PlayBehavior } from '@xiaoagent/protocol';
+import type { DeviceTelemetry } from '@xiaoagent/shared';
 
 export interface DeviceAdapter {
   readonly deviceId: string;
   isOnline(): boolean;
+  getTelemetry(): DeviceTelemetry;
   playTrack(item: { audioId: string; url: string }, behavior?: PlayBehavior): Promise<void>;
   pause(): Promise<void>;
   resume(): Promise<void>;

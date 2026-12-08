@@ -67,12 +67,15 @@ export class DeviceGateway {
       return;
     }
 
+    const rawIp = req.socket.remoteAddress ?? null;
+    const remoteIp = rawIp?.startsWith('::ffff:') ? rawIp.slice(7) : rawIp;
+
     this.wss.handleUpgrade(req, socket, head, (ws) => {
-      this.handleConnection(device.id, ws);
+      this.handleConnection(device.id, ws, remoteIp);
     });
   }
 
-  private handleConnection(deviceId: string, ws: WebSocket): void {
+  private handleConnection(deviceId: string, ws: WebSocket, remoteIp: string | null): void {
     const adapter = this.ensureAdapter(deviceId);
     let handshakeDone = false;
 
@@ -146,9 +149,9 @@ export class DeviceGateway {
           serverTime: Date.now(),
         });
         this.log.info(
-          `[gateway:${deviceId}] agent online (sn=${msg.sn}, model=${msg.model}, rom=${msg.rom})`
+          `[gateway:${deviceId}] agent online (sn=${msg.sn}, model=${msg.model}, rom=${msg.rom}, ip=${remoteIp ?? '-'})`
         );
-        adapter.attachSocket(ws, msg.bootId, msg.status);
+        adapter.attachSocket(ws, msg.bootId, msg.status, { remoteIp, proto: msg.proto });
         return;
       }
 

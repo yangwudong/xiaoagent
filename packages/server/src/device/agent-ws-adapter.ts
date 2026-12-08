@@ -8,12 +8,14 @@ import {
   type ResMessage,
   type ServerToAgentMessage,
 } from '@xiaoagent/protocol';
+import type { DeviceTelemetry } from '@xiaoagent/shared';
 import type { DeviceAdapter } from './adapter.js';
 
 interface PendingRpc {
   resolve: (data: unknown) => void;
   reject: (err: Error) => void;
   timer: NodeJS.Timeout;
+  sentAt: number;
 }
 
 const RPC_TIMEOUT_MS = 5000;
@@ -23,6 +25,13 @@ export class AgentWsAdapter implements DeviceAdapter {
   private pending = new Map<string, PendingRpc>();
   private lastBootId: string | null = null;
   private lastSeq = 0;
+  private seqGaps = 0;
+  private remoteIp: string | null = null;
+  private connectedAt: number | null = null;
+  private lastRttMs: number | null = null;
+  private lastEventAt: number | null = null;
+  private reconnectCount = 0;
+  private proto: number | null = null;
 
   private instructionListeners = new Set<(raw: unknown, rawText: string, t: number) => void>();
   private playStatusListeners = new Set<(s: DeviceStatus, t: number) => void>();
@@ -40,7 +49,27 @@ export class AgentWsAdapter implements DeviceAdapter {
     return this.ws !== null && this.ws.readyState === 1;
   }
 
-  attachSocket(ws: WebSocket, bootId: string, initialSnapshot: DeviceStatus): void {
+  getTelemetry(): DeviceTelemetry {
+    return {
+      remoteIp: this.remoteIp,
+      connectedAt: this.connectedAt,
+      lastRttMs: this.lastRttMs,
+      lastEventAt: this.lastEventAt,
+      lastResolveMs: null,
+      eventSeq: this.lastSeq,
+      seqGaps: this.seqGaps,
+      reconnectCount: this.reconnectCount,
+      proto: this.proto,
+      bootId: this.lastBootId,
+    };
+  }
+
+  attachSocket(
+    ws: WebSocket,
+    bootId: string,
+    initialSnapshot: DeviceStatus,
+    meta: { remoteIp?: string | null; proto?: number } = {}
+  ): void {
     // Replace any stale socket cleanly without triggering duplicate offline races
     if (this.ws && this.ws !== ws) {
       const old = this.ws;
@@ -53,7 +82,14 @@ export class AgentWsAdapter implements DeviceAdapter {
       }
     }
 
+    const hadPrior = this.connectedAt !== null || this.lastBootId !== null;
     this.ws = ws;
+    this.connectedAt = Date.now();
+    this.lastEventAt = this.connectedAt;
+    if (meta.remoteIp) this.remoteIp = meta.remoteIp;
+    if (meta.proto !== undefined) this.proto = meta.proto;
+    if (hadPrior) this.reconnectCount += 1;
+
     if (this.lastBootId !== bootId) {
       this.lastBootId = bootId;
       this.lastSeq = 0;
@@ -67,6 +103,7 @@ export class AgentWsAdapter implements DeviceAdapter {
   detachSocket(ws: WebSocket): void {
     if (this.ws !== ws) return;
     this.ws = null;
+    this.connectedAt = null;
     // ADR-002 §2.2: immediately fail pending RPCs on disconnect, never replay after reconnect
     this.rejectAllPending('agent disconnected');
     for (const cb of this.connListeners) {
@@ -75,7 +112,9 @@ export class AgentWsAdapter implements DeviceAdapter {
   }
 
   handleEvent(msg: EventMessage): void {
+    this.lastEventAt = Date.now();
     if (this.lastSeq > 0 && msg.seq !== this.lastSeq + 1) {
+      this.seqGaps += 1;
       this.log.warn(
         `[device:${this.deviceId}] event seq gap/out-of-order: expected ${this.lastSeq + 1}, got ${msg.seq}`
       );
@@ -108,6 +147,8 @@ export class AgentWsAdapter implements DeviceAdapter {
     if (!entry) return;
     this.pending.delete(msg.id);
     clearTimeout(entry.timer);
+    this.lastRttMs = Math.max(0, Date.now() - entry.sentAt);
+    this.lastEventAt = Date.now();
     if (msg.ok) {
       entry.resolve(msg.data);
     } else {
@@ -130,6 +171,7 @@ export class AgentWsAdapter implements DeviceAdapter {
       return Promise.reject(new Error('device offline'));
     }
     const id = crypto.randomUUID();
+    const sentAt = Date.now();
     const payload: ServerToAgentMessage = {
       type: 'req',
       id,
@@ -142,7 +184,7 @@ export class AgentWsAdapter implements DeviceAdapter {
         reject(new Error(`RPC ${req.cmd} timed out after ${timeoutMs}ms`));
       }, timeoutMs);
 
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject, timer, sentAt });
       try {
         this.ws!.send(JSON.stringify(payload));
       } catch (e) {

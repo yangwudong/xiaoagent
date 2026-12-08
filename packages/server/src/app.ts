@@ -416,7 +416,7 @@ export async function buildApp(
   app.post<{
     Params: { deviceId: string };
     Body: {
-      action: 'pause' | 'resume' | 'stop' | 'next' | 'prev' | 'seek' | 'volume' | 'loop_mode';
+      action: 'pause' | 'resume' | 'stop' | 'next' | 'prev' | 'seek' | 'volume' | 'loop_mode' | 'ping';
       positionMs?: number;
       volume?: number;
       loopMode?: LoopMode;
@@ -449,6 +449,9 @@ export async function buildApp(
         break;
       case 'loop_mode':
         if (req.body.loopMode) await session.setLoopMode(req.body.loopMode);
+        break;
+      case 'ping':
+        await session.ping();
         break;
       default:
         return reply.code(400).send({ error: '未知控制指令' });

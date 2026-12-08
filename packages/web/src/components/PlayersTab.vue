@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue';
 import type { DeviceWithPlayer, LoopMode } from '@xiaoagent/shared';
-import { api, formatMs } from '../api';
+import {
+  api,
+  formatMs,
+  formatRelativeSec,
+  formatUptime,
+  platformStyle,
+} from '../api';
 
 defineProps<{
   devices: DeviceWithPlayer[];
@@ -15,6 +21,7 @@ const emit = defineEmits<{
 const quickKeyword = ref<Record<string, string>>({});
 const expandedQueue = ref<Record<string, boolean>>({});
 const busy = ref<Record<string, boolean>>({});
+const pinging = ref<Record<string, boolean>>({});
 const draggingPos = ref<Record<string, number | undefined>>({});
 const nowMs = ref(Date.now());
 
@@ -50,7 +57,7 @@ const LOOP_LABELS: Record<LoopMode, string> = {
 
 async function control(
   deviceId: string,
-  action: 'pause' | 'resume' | 'stop' | 'next' | 'prev' | 'seek' | 'volume' | 'loop_mode',
+  action: 'pause' | 'resume' | 'stop' | 'next' | 'prev' | 'seek' | 'volume' | 'loop_mode' | 'ping',
   extra: Record<string, unknown> = {}
 ) {
   try {
@@ -61,6 +68,22 @@ async function control(
   } catch (e) {
     emit('notify', (e as Error).message, true);
   }
+}
+
+async function pingDevice(deviceId: string) {
+  pinging.value[deviceId] = true;
+  try {
+    await control(deviceId, 'ping');
+  } finally {
+    pinging.value[deviceId] = false;
+  }
+}
+
+function rttClass(rtt: number | null | undefined): string {
+  if (rtt === null || rtt === undefined) return 'text-slate-500';
+  if (rtt < 50) return 'text-emerald-400';
+  if (rtt < 150) return 'text-amber-300';
+  return 'text-rose-400';
 }
 
 async function commitSeek(deviceId: string, value: number) {
@@ -177,11 +200,23 @@ async function favoriteCurrent(dev: DeviceWithPlayer) {
                 </div>
               </div>
               <div class="flex shrink-0 flex-col items-end gap-1 text-xs text-slate-400">
-                <span class="rounded bg-indigo-500/20 px-1.5 py-0.5 text-indigo-300">
-                  {{ dev.player.currentQuality || dev.qualityPref[0] }}
-                </span>
-                <span class="text-[11px] text-slate-500">
-                  {{ dev.player.currentSourceName || dev.player.queue[dev.player.currentIndex].track.platform }}
+                <div class="flex items-center gap-1.5">
+                  <span
+                    class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                    :class="platformStyle(dev.player.queue[dev.player.currentIndex].track.platform).badgeClass"
+                  >
+                    <span
+                      class="h-1.5 w-1.5 rounded-full"
+                      :style="{ backgroundColor: platformStyle(dev.player.queue[dev.player.currentIndex].track.platform).dot }"
+                    />
+                    {{ platformStyle(dev.player.queue[dev.player.currentIndex].track.platform).name }}
+                  </span>
+                  <span class="rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[11px] text-indigo-300">
+                    {{ dev.player.currentQuality || dev.qualityPref[0] }}
+                  </span>
+                </div>
+                <span v-if="dev.player.currentSourceName" class="text-[11px] text-slate-500">
+                  音源：{{ dev.player.currentSourceName }}
                 </span>
               </div>
             </div>
@@ -281,6 +316,67 @@ async function favoriteCurrent(dev: DeviceWithPlayer) {
             {{ busy[dev.id] ? '解析中...' : '点播' }}
           </button>
         </form>
+
+        <!-- Technical Telemetry Panel -->
+        <div class="rounded-lg border border-slate-800/80 bg-slate-950/60 p-3 text-xs space-y-2">
+          <div class="flex items-center justify-between text-[11px] text-slate-400">
+            <span class="font-medium text-slate-300">连接与运行诊断</span>
+            <button
+              v-if="dev.player.online"
+              :disabled="pinging[dev.id]"
+              class="rounded border border-slate-700/80 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-300 transition hover:border-indigo-500/50 hover:text-white disabled:opacity-50"
+              @click="pingDevice(dev.id)"
+            >
+              {{ pinging[dev.id] ? '探测中...' : '测延迟' }}
+            </button>
+          </div>
+          <div class="grid grid-cols-2 gap-2 sm:grid-cols-4 font-mono">
+            <div class="rounded bg-slate-900/80 px-2.5 py-1.5">
+              <div class="text-[10px] text-slate-500">设备 IP</div>
+              <div class="mt-0.5 truncate text-slate-200">
+                {{ dev.player.telemetry?.remoteIp || '—' }}
+              </div>
+            </div>
+            <div class="rounded bg-slate-900/80 px-2.5 py-1.5">
+              <div class="text-[10px] text-slate-500">RPC 延迟</div>
+              <div class="mt-0.5 tabular-nums font-semibold" :class="rttClass(dev.player.telemetry?.lastRttMs)">
+                {{
+                  dev.player.telemetry?.lastRttMs !== null && dev.player.telemetry?.lastRttMs !== undefined
+                    ? `${dev.player.telemetry.lastRttMs} ms`
+                    : '—'
+                }}
+              </div>
+            </div>
+            <div class="rounded bg-slate-900/80 px-2.5 py-1.5">
+              <div class="text-[10px] text-slate-500">持续在线</div>
+              <div class="mt-0.5 tabular-nums text-slate-200">
+                {{ dev.player.online ? formatUptime(dev.player.telemetry?.connectedAt, nowMs) : '离线' }}
+              </div>
+            </div>
+            <div class="rounded bg-slate-900/80 px-2.5 py-1.5">
+              <div class="text-[10px] text-slate-500">最近取链</div>
+              <div class="mt-0.5 tabular-nums text-slate-200">
+                {{
+                  dev.player.telemetry?.lastResolveMs !== null && dev.player.telemetry?.lastResolveMs !== undefined
+                    ? `${dev.player.telemetry.lastResolveMs} ms`
+                    : '—'
+                }}
+              </div>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-slate-500">
+            <span>Agent v{{ dev.agentVersion || '-' }}</span>
+            <span>Proto v{{ dev.player.telemetry?.proto ?? '-' }}</span>
+            <span>事件 #{{ dev.player.telemetry?.eventSeq ?? 0 }}</span>
+            <span :class="(dev.player.telemetry?.seqGaps ?? 0) > 0 ? 'text-amber-400' : ''">
+              丢序 {{ dev.player.telemetry?.seqGaps ?? 0 }}
+            </span>
+            <span>重连 {{ dev.player.telemetry?.reconnectCount ?? 0 }}</span>
+            <span>Epoch #{{ dev.player.epoch }}</span>
+            <span>活跃 {{ formatRelativeSec(dev.player.telemetry?.lastEventAt, nowMs) }}</span>
+            <span>控制态 {{ dev.player.activeControl ? '接管中' : '放行' }}</span>
+          </div>
+        </div>
 
         <!-- Queue drawer -->
         <div class="border-t border-slate-800 pt-2">
