@@ -133,9 +133,11 @@ INIT
   chmod 755 /data/init.sh
 
   # Start supervise daemon in background
-  nohup /data/xiaoagent/supervise.sh >/dev/null 2>&1 &
-  sleep 2
-  ps | grep xiaoagent | grep -v grep
+  # setsid fully detaches from the SSH session; plain `nohup ... &` is killed when dropbear
+  # tears the session down.
+  setsid /data/xiaoagent/supervise.sh </dev/null >/dev/null 2>&1 &
+  sleep 3
+  ps | grep -E "xiaoagent/(agent|supervise)" | grep -v grep
 '
 
 # Optional SSH hardening: ALWAYS verify key login works BEFORE disabling password auth (ADR-002 §1.2)
