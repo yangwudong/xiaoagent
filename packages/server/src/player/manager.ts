@@ -19,7 +19,8 @@ export class PlayerManager {
     private readonly gateway: DeviceGateway,
     private readonly resolver: MusicResolver,
     private readonly streamProxy: StreamProxy,
-    private readonly publicBaseUrl: string
+    private readonly publicBaseUrl: string,
+    private readonly hasWebSubscribers?: () => boolean
   ) {
     for (const dev of db.listDevices()) {
       this.ensureSession(dev.id);
@@ -48,6 +49,7 @@ export class PlayerManager {
       resolver: this.resolver,
       streamProxy: this.streamProxy,
       publicBaseUrl: this.publicBaseUrl,
+      hasWebSubscribers: this.hasWebSubscribers,
       onPlayerUpdate: (id, snapshot) => {
         for (const cb of this.playerUpdateListeners) cb(id, snapshot);
       },

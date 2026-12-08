@@ -68,6 +68,7 @@ export interface PlayerSnapshot {
   volume: number;
   positionMs: number;
   durationMs: number;
+  positionUpdatedAt: number;
   activeControl: boolean;
   alert: string | null;
   currentQuality: Quality | null;

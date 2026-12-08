@@ -117,18 +117,21 @@ export async function buildApp(
     warn: (m: string) => logger.warn('gateway', m),
   };
 
+  // Web UI real-time WebSocket hub
+  const webWss = new WebSocketServer({ noServer: true });
+  const hasWebSubscribers = () => webWss.clients.size > 0;
+
   const gateway = new DeviceGateway(db, log);
   const playerManager = new PlayerManager(
     db,
     gateway,
     resolver,
     streamProxy,
-    config.publicBaseUrl
+    config.publicBaseUrl,
+    hasWebSubscribers
   );
   playerManagerRef = playerManager;
 
-  // Web UI real-time WebSocket hub
-  const webWss = new WebSocketServer({ noServer: true });
   const broadcastWeb = (event: WebWsEvent) => {
     const payload = JSON.stringify(event);
     for (const client of webWss.clients) {

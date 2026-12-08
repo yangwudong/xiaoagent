@@ -28,6 +28,7 @@ import {
 
 const LOADING_TIMEOUT_MS = 8000;
 const WATCHDOG_INTERVAL_MS = 30_000;
+const LIVE_PROGRESS_SYNC_MS = 5_000;
 const PREEMPTED_TIMEOUT_MS = 10_000;
 const PROTECTION_MAX_MS = 15_000;
 
@@ -37,6 +38,7 @@ export interface SessionDeps {
   resolver: MusicResolver;
   streamProxy: StreamProxy;
   publicBaseUrl: string;
+  hasWebSubscribers?: () => boolean;
   onPlayerUpdate: (deviceId: string, snapshot: PlayerSnapshot) => void;
   onVoiceLog: (log: VoiceLogRecord) => void;
 }
@@ -52,6 +54,7 @@ export class SpeakerSession {
   private loadingTimer: NodeJS.Timeout | null = null;
   private confirmPlayTimer: NodeJS.Timeout | null = null;
   private watchdogTimer: NodeJS.Timeout | null = null;
+  private progressSyncTimer: NodeJS.Timeout | null = null;
   private preemptedTimer: NodeJS.Timeout | null = null;
   private protectionTimer: NodeJS.Timeout | null = null;
   private prefetchTimer: NodeJS.Timeout | null = null;
@@ -125,12 +128,14 @@ export class SpeakerSession {
     if (this.loadingTimer) clearTimeout(this.loadingTimer);
     if (this.confirmPlayTimer) clearTimeout(this.confirmPlayTimer);
     if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    if (this.progressSyncTimer) clearInterval(this.progressSyncTimer);
     if (this.preemptedTimer) clearTimeout(this.preemptedTimer);
     if (this.protectionTimer) clearTimeout(this.protectionTimer);
     if (this.prefetchTimer) clearTimeout(this.prefetchTimer);
     this.loadingTimer = null;
     this.confirmPlayTimer = null;
     this.watchdogTimer = null;
+    this.progressSyncTimer = null;
     this.preemptedTimer = null;
     this.protectionTimer = null;
     this.prefetchTimer = null;
@@ -244,20 +249,40 @@ export class SpeakerSession {
       }
     }
 
-    // 30s Watchdog while playing (ADR-004 §4.3)
-    if (next.phase === 'playing' && !this.watchdogTimer) {
-      this.watchdogTimer = setInterval(() => {
-        if (!this.deps.adapter.isOnline()) return;
-        void this.deps.adapter
-          .getStatus()
-          .then((status) =>
-            this.enqueue(() => this.dispatch({ type: 'WATCHDOG_STATUS', status, now: Date.now() }))
-          )
-          .catch(() => {});
-      }, WATCHDOG_INTERVAL_MS);
-    } else if (next.phase !== 'playing' && this.watchdogTimer) {
-      clearInterval(this.watchdogTimer);
-      this.watchdogTimer = null;
+    // 30s Watchdog while playing (ADR-004 §4.3) + 5s live progress sync while any Web UI WS is open
+    if (next.phase === 'playing') {
+      if (!this.watchdogTimer) {
+        this.watchdogTimer = setInterval(() => {
+          if (!this.deps.adapter.isOnline()) return;
+          void this.deps.adapter
+            .getStatus()
+            .then((status) =>
+              this.enqueue(() => this.dispatch({ type: 'WATCHDOG_STATUS', status, now: Date.now() }))
+            )
+            .catch(() => {});
+        }, WATCHDOG_INTERVAL_MS);
+      }
+      if (!this.progressSyncTimer) {
+        this.progressSyncTimer = setInterval(() => {
+          if (!this.deps.adapter.isOnline()) return;
+          if (!this.deps.hasWebSubscribers?.()) return;
+          void this.deps.adapter
+            .getStatus()
+            .then((status) =>
+              this.enqueue(() => this.dispatch({ type: 'WATCHDOG_STATUS', status, now: Date.now() }))
+            )
+            .catch(() => {});
+        }, LIVE_PROGRESS_SYNC_MS);
+      }
+    } else {
+      if (this.watchdogTimer) {
+        clearInterval(this.watchdogTimer);
+        this.watchdogTimer = null;
+      }
+      if (this.progressSyncTimer) {
+        clearInterval(this.progressSyncTimer);
+        this.progressSyncTimer = null;
+      }
     }
 
     // Preempted 10s fallback resume timer (ADR-004 §4.2)
@@ -598,9 +623,16 @@ export class SpeakerSession {
           }
         }
       } finally {
+        const wasStop = matched.intent === 'stop';
         setTimeout(() => {
-          void this.deps.adapter.muteGuard(false).catch(() => {});
-        }, 1000);
+          void (async () => {
+            // Re-send stop after XiaoAi's "好的" TTS finishes so mediaplayer doesn't restore the stashed track
+            if (wasStop) {
+              await this.deps.adapter.stop().catch(() => {});
+            }
+            await this.deps.adapter.muteGuard(false).catch(() => {});
+          })();
+        }, 1200);
       }
       return;
     }

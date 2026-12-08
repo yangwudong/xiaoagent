@@ -33,6 +33,7 @@ export interface PlayerState {
   volume: number;
   positionMs: number;
   durationMs: number;
+  positionUpdatedAt: number;
   activeControl: boolean;
   alert: string | null;
   currentQuality: Quality | null;
@@ -122,6 +123,7 @@ export function createInitialPlayerState(init: {
     volume: init.volume ?? 25,
     positionMs: 0,
     durationMs: 0,
+    positionUpdatedAt: 0,
     activeControl: false,
     alert: null,
     currentQuality: null,
@@ -152,6 +154,7 @@ export function toPlayerSnapshot(st: PlayerState): PlayerSnapshot {
     volume: st.volume,
     positionMs: st.positionMs,
     durationMs: st.durationMs,
+    positionUpdatedAt: st.positionUpdatedAt,
     activeControl: st.activeControl,
     alert: st.alert,
     currentQuality: st.currentQuality,
@@ -532,7 +535,14 @@ export function reducePlayer(
       }
 
       // ADR-004 §4.2 Attribution Rule 1: foreign audioId -> drop control immediately
-      if (s.audioId && state.currentAudioId && s.audioId !== state.currentAudioId) {
+      // EXCEPT while loading or inside an active protectionWindow (that's XiaoAi's cloud抢答 we are replacing!).
+      if (
+        s.audioId &&
+        state.currentAudioId &&
+        s.audioId !== state.currentAudioId &&
+        state.phase !== 'loading' &&
+        !state.protectionWindow
+      ) {
         return {
           state: {
             ...state,
@@ -546,8 +556,11 @@ export function reducePlayer(
         };
       }
 
-      // Transition loading -> playing when status=1 arrives for our track
-      if (state.phase === 'loading' && s.status === 1) {
+      // Transition loading -> playing when status=1 arrives for our track (ignore foreign cloud audioId during loading)
+      const isForeignDuringLoading = Boolean(
+        s.audioId && state.currentAudioId && s.audioId !== state.currentAudioId
+      );
+      if (state.phase === 'loading' && s.status === 1 && !isForeignDuringLoading) {
         if (state.protectionWindow) {
           effects.push({ type: 'MUTE_GUARD', on: false });
         }
@@ -563,6 +576,7 @@ export function reducePlayer(
             volume,
             positionMs,
             durationMs,
+            positionUpdatedAt: event.now,
             consecutiveFailures: 0,
             midPlayRetried: false,
             alert: null,
@@ -596,6 +610,7 @@ export function reducePlayer(
             volume,
             positionMs,
             durationMs,
+            positionUpdatedAt: event.now,
           },
           effects,
         };
@@ -609,6 +624,7 @@ export function reducePlayer(
             volume,
             positionMs,
             durationMs,
+            positionUpdatedAt: event.now,
           },
           effects,
         };
@@ -819,7 +835,14 @@ export function reducePlayer(
     case 'USER_SEEK': {
       if (!state.activeControl) return { state, effects };
       effects.push({ type: 'SEND_SEEK', positionMs: event.positionMs });
-      return { state: { ...state, positionMs: event.positionMs }, effects };
+      return {
+        state: {
+          ...state,
+          positionMs: event.positionMs,
+          positionUpdatedAt: event.now,
+        },
+        effects,
+      };
     }
 
     case 'USER_SET_VOLUME': {
@@ -849,6 +872,7 @@ export function reducePlayer(
             watchdogMismatches: 0,
             positionMs: s.positionMs ?? state.positionMs,
             durationMs: s.durationMs ?? state.durationMs,
+            positionUpdatedAt: event.now,
             volume: s.volume ?? state.volume,
           },
           effects,

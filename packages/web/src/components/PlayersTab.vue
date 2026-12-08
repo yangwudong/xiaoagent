@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { onMounted, onUnmounted, ref } from 'vue';
 import type { DeviceWithPlayer, LoopMode } from '@xiaoagent/shared';
 import { api, formatMs } from '../api';
 
@@ -15,6 +15,31 @@ const emit = defineEmits<{
 const quickKeyword = ref<Record<string, string>>({});
 const expandedQueue = ref<Record<string, boolean>>({});
 const busy = ref<Record<string, boolean>>({});
+const draggingPos = ref<Record<string, number | undefined>>({});
+const nowMs = ref(Date.now());
+
+let tickTimer: ReturnType<typeof setInterval> | null = null;
+onMounted(() => {
+  tickTimer = setInterval(() => {
+    nowMs.value = Date.now();
+  }, 1000);
+});
+onUnmounted(() => {
+  if (tickTimer) clearInterval(tickTimer);
+});
+
+function displayPositionMs(dev: DeviceWithPlayer): number {
+  const drag = draggingPos.value[dev.id];
+  if (drag !== undefined) return drag;
+  const base = dev.player.positionMs || 0;
+  const dur = dev.player.durationMs || 0;
+  if (dev.player.phase !== 'playing' || !dev.player.positionUpdatedAt) {
+    return base;
+  }
+  const delta = Math.max(0, nowMs.value - dev.player.positionUpdatedAt);
+  const pos = base + delta;
+  return dur > 0 ? Math.min(dur, pos) : pos;
+}
 
 const LOOP_LABELS: Record<LoopMode, string> = {
   list: '列表循环',
@@ -25,7 +50,7 @@ const LOOP_LABELS: Record<LoopMode, string> = {
 
 async function control(
   deviceId: string,
-  action: 'pause' | 'resume' | 'stop' | 'next' | 'prev' | 'volume' | 'loop_mode',
+  action: 'pause' | 'resume' | 'stop' | 'next' | 'prev' | 'seek' | 'volume' | 'loop_mode',
   extra: Record<string, unknown> = {}
 ) {
   try {
@@ -36,6 +61,11 @@ async function control(
   } catch (e) {
     emit('notify', (e as Error).message, true);
   }
+}
+
+async function commitSeek(deviceId: string, value: number) {
+  draggingPos.value[deviceId] = undefined;
+  await control(deviceId, 'seek', { positionMs: value });
 }
 
 async function quickPlay(deviceId: string) {
@@ -155,9 +185,22 @@ async function favoriteCurrent(dev: DeviceWithPlayer) {
                 </span>
               </div>
             </div>
-            <div class="mt-2 flex items-center justify-between text-xs text-slate-500">
-              <span>{{ formatMs(dev.player.positionMs) }}</span>
-              <span>{{ formatMs(dev.player.durationMs) }}</span>
+            <div class="mt-3 space-y-1">
+              <input
+                type="range"
+                min="0"
+                :max="Math.max(1000, dev.player.durationMs || 0)"
+                step="1000"
+                :value="displayPositionMs(dev)"
+                :disabled="!dev.player.durationMs || !dev.player.activeControl"
+                class="h-1.5 w-full cursor-pointer accent-indigo-500 disabled:cursor-default disabled:opacity-40"
+                @input="draggingPos[dev.id] = Number(($event.target as HTMLInputElement).value)"
+                @change="commitSeek(dev.id, Number(($event.target as HTMLInputElement).value))"
+              />
+              <div class="flex items-center justify-between text-xs text-slate-400 tabular-nums">
+                <span>{{ formatMs(displayPositionMs(dev)) }}</span>
+                <span>{{ formatMs(dev.player.durationMs) }}</span>
+              </div>
             </div>
           </template>
           <div v-else class="py-2 text-center text-sm text-slate-500">当前空闲，输入歌名或对小爱说「播放歌曲 ...」</div>

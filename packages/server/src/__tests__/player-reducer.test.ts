@@ -53,7 +53,7 @@ describe('Pure Player State Machine Reducer (ADR-004 §4 & §5)', () => {
     expect(st.activeControl).toBe(false);
   });
 
-  it('drops control when foreign audioId appears', () => {
+  it('drops control when foreign audioId appears while playing, but ignores cloud抢答 during loading/protectionWindow', () => {
     const playing = loadAndPlay(createInitialPlayerState({ deviceId: 'd1' }), [
       makeItem('1', '晴天'),
       makeItem('2', '七里香'),
@@ -66,6 +66,27 @@ describe('Pure Player State Machine Reducer (ADR-004 §4 & §5)', () => {
     expect(res.state.activeControl).toBe(false);
     expect(res.state.phase).toBe('idle');
     expect(res.effects).toHaveLength(0);
+
+    // During loading/protectionWindow (e.g. XiaoAi cloud plays trial version while we resolve),
+    // must NOT drop activeControl or flip to idle!
+    let loading = reducePlayer(createInitialPlayerState({ deviceId: 'd1' }), {
+      type: 'OPEN_PROTECTION_WINDOW',
+      dialogId: 'dlg-xpg',
+      now: 1000,
+    }).state;
+    loading = reducePlayer(loading, {
+      type: 'LOAD_QUEUE',
+      queue: [makeItem('1', '小苹果')],
+      startIndex: 0,
+      now: 1200,
+    }).state;
+    const cloudEvent = reducePlayer(loading, {
+      type: 'PLAY_STATUS_EVENT',
+      status: { status: 1, audioId: '608141617723281' },
+      now: 1500,
+    });
+    expect(cloudEvent.state.activeControl).toBe(true);
+    expect(cloudEvent.state.phase).toBe('loading');
   });
 
   it('never auto-advances on user pause (status: 2)', () => {
