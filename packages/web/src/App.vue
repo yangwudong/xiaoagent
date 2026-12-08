@@ -248,7 +248,11 @@ function onGlobalKey(e: KeyboardEvent) {
     return;
   }
   const n = Number(e.key);
-  if (n >= 1 && n <= TABS.length) activeTab.value = TABS[n - 1].key;
+  if (n >= 1 && n <= TABS.length) {
+    // Prevent the digit from being typed into an input that the new tab auto-focuses (e.g. search).
+    e.preventDefault();
+    activeTab.value = TABS[n - 1].key;
+  }
 }
 
 onMounted(() => {
