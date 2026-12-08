@@ -65,6 +65,8 @@ export async function searchKg(
     const artist = decodeHtmlEntities(singers);
     const album = decodeHtmlEntities(String(item.AlbumName ?? ''));
     const durationSec = typeof item.Duration === 'number' && item.Duration > 0 ? item.Duration : undefined;
+    const rawImage = String(item.Image || item.AlbumImage || '');
+    const picUrl = rawImage ? rawImage.replace('{size}', '400').replace(/^http:/, 'https:') : '';
 
     const rawMeta = {
       singer: artist,
@@ -75,7 +77,7 @@ export async function searchKg(
       albumAudioId: String(item.MixSongID ?? ''),
       source: 'kg',
       interval: durationSec ? formatPlayTime(durationSec) : '00:00',
-      img: '',
+      img: picUrl,
       hash,
       types,
       _types,
@@ -89,6 +91,7 @@ export async function searchKg(
       artist,
       album: album || undefined,
       durationSec,
+      picUrl: picUrl || undefined,
       qualities: extractQualities(types),
       rawMeta,
     });

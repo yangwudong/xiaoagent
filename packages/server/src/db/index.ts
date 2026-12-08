@@ -212,6 +212,12 @@ export class AppDatabase {
         expires_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS cover_cache (
+        identity TEXT PRIMARY KEY,
+        pic_url TEXT,
+        fetched_at INTEGER NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS voice_rules (
         id TEXT PRIMARY KEY,
         intent TEXT NOT NULL,
@@ -834,6 +840,26 @@ export class AppDatabase {
 
   purgeExpiredUrlCache(): void {
     this.db.prepare('DELETE FROM url_cache WHERE expires_at <= ?').run(Date.now());
+  }
+
+  // ---- Cover Art Cache ----
+
+  /** Returns undefined when not cached; null when cached as "no cover found". */
+  getCachedCover(identity: string): { picUrl: string | null; fetchedAt: number } | undefined {
+    const row = this.db
+      .prepare('SELECT pic_url, fetched_at FROM cover_cache WHERE identity = ?')
+      .get(identity) as { pic_url: string | null; fetched_at: number } | undefined;
+    if (!row) return undefined;
+    return { picUrl: row.pic_url, fetchedAt: Number(row.fetched_at) };
+  }
+
+  setCachedCover(identity: string, picUrl: string | null): void {
+    this.db
+      .prepare(
+        `INSERT INTO cover_cache (identity, pic_url, fetched_at) VALUES (?, ?, ?)
+         ON CONFLICT(identity) DO UPDATE SET pic_url = excluded.pic_url, fetched_at = excluded.fetched_at`
+      )
+      .run(identity, picUrl, Date.now());
   }
 
   // ---- Voice Rules & Logs ----

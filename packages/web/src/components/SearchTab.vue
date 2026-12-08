@@ -356,7 +356,7 @@ async function addToPlaylist(track: TrackCandidate) {
 
             <td class="max-w-0 py-2.5 pl-4 pr-4 sm:pl-0">
               <div class="flex items-center gap-3">
-                <CoverArt :src="item.track.picUrl" />
+                <CoverArt :src="item.track.picUrl" :lookup="item.track" />
                 <div class="min-w-0">
                   <div class="truncate font-medium text-slate-100 group-hover:text-white" :title="item.track.title">
                     {{ item.track.title }}

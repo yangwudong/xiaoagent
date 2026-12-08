@@ -8,6 +8,13 @@ import { decodeHtmlEntities, extractQualities, formatPlayTime } from '../utils.j
 
 const MINFO_RX = /level:(\w+),bitrate:(\d+),format:(\w+),size:([\w.]+)/;
 
+/** `web_albumpic_short` looks like "120/s4s62/73/3496301654.jpg"; swap the size prefix for 500px. */
+function kwAlbumCover(short?: string): string {
+  if (!short) return '';
+  const rel = short.replace(/^\d+\//, '');
+  return rel ? `https://img4.kuwo.cn/star/albumcover/500/${rel}` : '';
+}
+
 export async function searchKw(
   query: string,
   limit = 15,
@@ -62,6 +69,7 @@ export async function searchKw(
     const artist = decodeHtmlEntities((info.ARTIST ?? '').replace(/&/g, '、'));
     const album = decodeHtmlEntities(info.ALBUM ?? '');
     const interval = durationSec ? formatPlayTime(durationSec) : '00:00';
+    const picUrl = kwAlbumCover(info.web_albumpic_short);
 
     const rawMeta = {
       name: title,
@@ -71,7 +79,7 @@ export async function searchKw(
       albumId: decodeHtmlEntities(info.ALBUMID ?? ''),
       interval,
       albumName: album,
-      img: '',
+      img: picUrl,
       types,
       _types,
       typeUrl: {},
@@ -84,6 +92,7 @@ export async function searchKw(
       artist,
       album: album || undefined,
       durationSec,
+      picUrl: picUrl || undefined,
       qualities: extractQualities(types),
       rawMeta,
     });

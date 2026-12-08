@@ -285,3 +285,37 @@ export function selectArtistQueueTracks(
 
   return out;
 }
+
+/** Identity used to treat the same song across platforms as one (core title + primary artist). */
+export function trackIdentityKey(track: Pick<TrackCandidate, 'title' | 'artist'>): string | null {
+  const coreTitle = normalizeText(stripBrackets(track.title));
+  const primaryArtist = normalizeText(track.artist.split(/[、,\/&]/)[0] ?? track.artist);
+  return coreTitle && primaryArtist ? `${coreTitle}::${primaryArtist}` : null;
+}
+
+/**
+ * Cross-platform cover fill: a track without `picUrl` borrows the cover of the same song
+ * (same core title + primary artist) found on another platform in the same result set.
+ * Prefers covers from the same album name when available. Mutates and returns the input.
+ */
+export function fillMissingCovers<T extends { track: TrackCandidate }>(items: T[]): T[] {
+  const byIdentity = new Map<string, Array<{ picUrl: string; album: string }>>();
+  for (const { track } of items) {
+    if (!track.picUrl) continue;
+    const key = trackIdentityKey(track);
+    if (!key) continue;
+    const list = byIdentity.get(key) ?? [];
+    list.push({ picUrl: track.picUrl, album: normalizeText(track.album ?? '') });
+    byIdentity.set(key, list);
+  }
+  for (const item of items) {
+    if (item.track.picUrl) continue;
+    const key = trackIdentityKey(item.track);
+    const donors = key ? byIdentity.get(key) : undefined;
+    if (!donors?.length) continue;
+    const album = normalizeText(item.track.album ?? '');
+    const donor = (album && donors.find((d) => d.album === album)) || donors[0];
+    item.track = { ...item.track, picUrl: donor.picUrl };
+  }
+  return items;
+}

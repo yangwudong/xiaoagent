@@ -330,7 +330,7 @@ async function importPlaylist(ev: Event) {
                   </button>
                 </template>
               </span>
-              <CoverArt :src="t.track.picUrl" size="size-9" />
+              <CoverArt :src="t.track.picUrl" :lookup="t.track" size="size-9" />
               <div class="min-w-0 flex-1">
                 <div class="truncate text-sm text-slate-100">{{ t.track.title }}</div>
                 <div class="truncate text-xs text-slate-500">{{ t.track.artist || '未知歌手' }}<span v-if="t.track.album"> · {{ t.track.album }}</span></div>

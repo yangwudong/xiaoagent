@@ -105,6 +105,23 @@ export function formatAgo(ts: number, nowMs = Date.now()): string {
   return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+const coverCache = new Map<string, Promise<string | null>>();
+
+/** Cross-platform cover lookup (server caches in SQLite; this dedupes per page session). */
+export function lookupCover(t: { title: string; artist: string; album?: string }): Promise<string | null> {
+  const key = `${t.title}\u0000${t.artist}`;
+  let p = coverCache.get(key);
+  if (!p) {
+    const qs = new URLSearchParams({ title: t.title, artist: t.artist, album: t.album ?? '' });
+    p = fetch(`/api/cover?${qs}`, { credentials: 'same-origin' })
+      .then((r) => (r.ok ? (r.json() as Promise<{ picUrl: string | null }>) : { picUrl: null }))
+      .then((d) => d.picUrl)
+      .catch(() => null);
+    coverCache.set(key, p);
+  }
+  return p;
+}
+
 export function loadPref<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(`xiaoagent:${key}`);

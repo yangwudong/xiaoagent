@@ -355,6 +355,7 @@ async function favoriteCurrent(dev: DeviceWithPlayer) {
             <div class="flex items-center gap-3.5">
               <CoverArt
                 :src="current(dev)!.track.picUrl"
+                :lookup="current(dev)!.track"
                 size="size-16"
                 rounded="rounded-xl"
                 :spinning="dev.player.phase === 'playing'"

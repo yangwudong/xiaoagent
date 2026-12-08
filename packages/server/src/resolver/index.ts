@@ -12,6 +12,7 @@ import { BUILTIN_SEARCHERS } from '../search/index.js';
 import type { SourceHost } from '../sources/host.js';
 import { CircuitBreakerManager } from './circuit-breaker.js';
 import {
+  fillMissingCovers,
   isHighConfidenceMatch,
   normalizeText,
   parseMusicQuery,
@@ -83,7 +84,7 @@ export class MusicResolver {
         settled = true;
         clearTimeout(timer);
         controller.abort();
-        resolve(scoreAndRankCandidates(collected, query, mode));
+        resolve(fillMissingCovers(scoreAndRankCandidates(collected, query, mode)));
       };
 
       const timer = setTimeout(finish, budgetMs);

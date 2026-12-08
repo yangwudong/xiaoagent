@@ -22,6 +22,7 @@ import { createLogger, type Logger } from './logger.js';
 import { PlayerManager } from './player/manager.js';
 import { CircuitBreakerManager } from './resolver/circuit-breaker.js';
 import { MusicResolver } from './resolver/index.js';
+import { CoverResolver } from './resolver/cover.js';
 import { SourceHost } from './sources/host.js';
 import { AudioFileCache } from './stream/cache.js';
 import { StreamProxy } from './stream/proxy.js';
@@ -66,6 +67,7 @@ export async function buildApp(
     () => db.getSettings().allowPrivateNetwork
   );
   const resolver = new MusicResolver(db, sourceHost, circuitBreaker);
+  const coverResolver = new CoverResolver(db);
 
   const audioCache = new AudioFileCache(
     path.join(config.dataDir, 'cache'),
@@ -492,6 +494,19 @@ export async function buildApp(
         earlyReturnOnHighConfidence: false,
       });
       return { results };
+    }
+  );
+
+  // Cover art fallback for tracks saved without picUrl (queue / playlists / history)
+  app.get<{ Querystring: { title?: string; artist?: string; album?: string } }>(
+    '/api/cover',
+    async (req, reply) => {
+      const title = (req.query.title ?? '').trim().slice(0, 200);
+      const artist = (req.query.artist ?? '').trim().slice(0, 200);
+      if (!title || !artist) return reply.code(400).send({ error: '缺少 title / artist' });
+      const picUrl = await coverResolver.lookup({ title, artist, album: req.query.album?.slice(0, 200) });
+      reply.header('Cache-Control', 'private, max-age=3600');
+      return { picUrl };
     }
   );
 
