@@ -1,13 +1,40 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue';
-import type { DeviceWithPlayer, LoopMode } from '@xiaoagent/shared';
+import {
+  Activity,
+  ChevronDown,
+  CircleExclamationPoint,
+  Heart,
+  ListMusic,
+  ListX,
+  LoaderCircle,
+  Pause,
+  Play,
+  Plus,
+  Radar,
+  Search,
+  SkipBack,
+  SkipForward,
+  Speaker,
+  Square,
+  Trash,
+  Volume1,
+  Volume2,
+  VolumeX,
+  WifiOff,
+} from '@lucide/vue';
+import type { DeviceWithPlayer } from '@xiaoagent/shared';
 import {
   api,
   formatMs,
   formatRelativeSec,
   formatUptime,
-  platformStyle,
 } from '../api';
+import { confirmDialog } from '../confirm';
+import { LOOP_META, LOOP_ORDER, PHASE_META, rangePct } from '../ui';
+import CoverArt from './ui/CoverArt.vue';
+import EqBars from './ui/EqBars.vue';
+import PlatformBadge from './ui/PlatformBadge.vue';
 
 defineProps<{
   devices: DeviceWithPlayer[];
@@ -16,13 +43,27 @@ defineProps<{
 const emit = defineEmits<{
   notify: [msg: string, isError?: boolean];
   refresh: [];
+  goto: [tab: 'devices' | 'search'];
 }>();
+
+type ControlAction =
+  | 'pause'
+  | 'resume'
+  | 'stop'
+  | 'next'
+  | 'prev'
+  | 'seek'
+  | 'volume'
+  | 'loop_mode'
+  | 'ping';
 
 const quickKeyword = ref<Record<string, string>>({});
 const expandedQueue = ref<Record<string, boolean>>({});
 const busy = ref<Record<string, boolean>>({});
-const pinging = ref<Record<string, boolean>>({});
+const pending = ref<Record<string, ControlAction | null>>({});
 const draggingPos = ref<Record<string, number | undefined>>({});
+const draggingVol = ref<Record<string, number | undefined>>({});
+const premuteVol = ref<Record<string, number>>({});
 const nowMs = ref(Date.now());
 
 let tickTimer: ReturnType<typeof setInterval> | null = null;
@@ -34,6 +75,10 @@ onMounted(() => {
 onUnmounted(() => {
   if (tickTimer) clearInterval(tickTimer);
 });
+
+function current(dev: DeviceWithPlayer) {
+  return dev.player.queue[dev.player.currentIndex];
+}
 
 function displayPositionMs(dev: DeviceWithPlayer): number {
   const drag = draggingPos.value[dev.id];
@@ -48,18 +93,12 @@ function displayPositionMs(dev: DeviceWithPlayer): number {
   return dur > 0 ? Math.min(dur, pos) : pos;
 }
 
-const LOOP_LABELS: Record<LoopMode, string> = {
-  list: '列表循环',
-  single: '单曲循环',
-  random: '随机播放',
-  order: '顺序播完',
-};
+function displayVolume(dev: DeviceWithPlayer): number {
+  return draggingVol.value[dev.id] ?? dev.player.volume;
+}
 
-async function control(
-  deviceId: string,
-  action: 'pause' | 'resume' | 'stop' | 'next' | 'prev' | 'seek' | 'volume' | 'loop_mode' | 'ping',
-  extra: Record<string, unknown> = {}
-) {
+async function control(deviceId: string, action: ControlAction, extra: Record<string, unknown> = {}) {
+  pending.value[deviceId] = action;
   try {
     await api(`/api/devices/${deviceId}/control`, {
       method: 'POST',
@@ -67,16 +106,40 @@ async function control(
     });
   } catch (e) {
     emit('notify', (e as Error).message, true);
+  } finally {
+    if (pending.value[deviceId] === action) pending.value[deviceId] = null;
   }
 }
 
-async function pingDevice(deviceId: string) {
-  pinging.value[deviceId] = true;
-  try {
-    await control(deviceId, 'ping');
-  } finally {
-    pinging.value[deviceId] = false;
+function cycleLoop(dev: DeviceWithPlayer) {
+  const idx = LOOP_ORDER.indexOf(dev.player.loopMode);
+  const next = LOOP_ORDER[(idx + 1) % LOOP_ORDER.length];
+  void control(dev.id, 'loop_mode', { loopMode: next });
+  emit('notify', `${dev.name}：${LOOP_META[next].label}`);
+}
+
+async function commitSeek(deviceId: string, value: number) {
+  await control(deviceId, 'seek', { positionMs: value });
+  draggingPos.value[deviceId] = undefined;
+}
+
+async function commitVolume(deviceId: string, value: number) {
+  await control(deviceId, 'volume', { volume: value });
+  draggingVol.value[deviceId] = undefined;
+}
+
+function toggleMute(dev: DeviceWithPlayer) {
+  if (dev.player.volume > 0) {
+    premuteVol.value[dev.id] = dev.player.volume;
+    void commitVolume(dev.id, 0);
+  } else {
+    void commitVolume(dev.id, premuteVol.value[dev.id] || 30);
   }
+}
+
+function nudgeVolume(dev: DeviceWithPlayer, delta: number) {
+  const v = Math.max(0, Math.min(100, dev.player.volume + delta));
+  if (v !== dev.player.volume) void commitVolume(dev.id, v);
 }
 
 function rttClass(rtt: number | null | undefined): string {
@@ -84,11 +147,6 @@ function rttClass(rtt: number | null | undefined): string {
   if (rtt < 50) return 'text-emerald-400';
   if (rtt < 150) return 'text-amber-300';
   return 'text-rose-400';
-}
-
-async function commitSeek(deviceId: string, value: number) {
-  draggingPos.value[deviceId] = undefined;
-  await control(deviceId, 'seek', { positionMs: value });
 }
 
 async function quickPlay(deviceId: string) {
@@ -101,7 +159,7 @@ async function quickPlay(deviceId: string) {
       { method: 'POST', body: JSON.stringify({ keyword: kw }) }
     );
     quickKeyword.value[deviceId] = '';
-    emit('notify', `已点播：${res.track?.title ?? kw}`);
+    emit('notify', `已点播：${res.track?.title ?? kw}${res.track?.artist ? ` - ${res.track.artist}` : ''}`);
   } catch (e) {
     emit('notify', (e as Error).message, true);
   } finally {
@@ -120,8 +178,18 @@ async function queueOp(deviceId: string, body: Record<string, unknown>) {
   }
 }
 
+async function clearQueue(dev: DeviceWithPlayer) {
+  const ok = await confirmDialog({
+    title: `清空「${dev.name}」的播放队列？`,
+    message: `将移除队列中全部 ${dev.player.queue.length} 首歌曲，正在播放的歌曲也会停止。`,
+    confirmText: '清空',
+    danger: true,
+  });
+  if (ok) await queueOp(dev.id, { op: 'clear' });
+}
+
 async function favoriteCurrent(dev: DeviceWithPlayer) {
-  const item = dev.player.queue[dev.player.currentIndex];
+  const item = current(dev);
   if (!item) return;
   try {
     await api('/api/playlists/favorites/tracks', {
@@ -137,324 +205,407 @@ async function favoriteCurrent(dev: DeviceWithPlayer) {
 
 <template>
   <div class="space-y-4">
-    <div v-if="devices.length === 0" class="rounded-xl border border-slate-800 bg-slate-900/60 p-8 text-center text-slate-400">
-      尚未添加音箱设备，请前往「设备与语音」页添加次卧 / 客厅音箱并获取部署 Token。
+    <!-- Empty -->
+    <div v-if="devices.length === 0" class="card empty-state">
+      <div class="empty-state-icon"><Speaker /></div>
+      <div>
+        <div class="font-medium text-white">还没有接入音箱</div>
+        <p class="section-hint mt-1">添加音箱生成部署 Token，在小爱音箱上运行 xiaoagent-speaker 即可接入。</p>
+      </div>
+      <button class="btn btn-primary" @click="emit('goto', 'devices')">
+        <Plus /> 添加第一台音箱
+      </button>
     </div>
 
-    <div class="grid gap-4 md:grid-cols-2">
-      <div
+    <div class="grid gap-4 lg:grid-cols-2">
+      <article
         v-for="dev in devices"
         :key="dev.id"
-        class="rounded-xl border border-slate-800 bg-slate-900/80 p-5 shadow-lg space-y-4"
+        class="card relative flex flex-col gap-4 p-5 transition"
+        :class="dev.player.online ? '' : 'opacity-80'"
       >
         <!-- Header -->
-        <div class="flex items-start justify-between gap-2">
-          <div>
-            <div class="flex flex-wrap items-center gap-2">
-              <h2 class="text-lg font-semibold text-white">{{ dev.name }}</h2>
+        <header class="flex items-start justify-between gap-3">
+          <div class="flex min-w-0 items-center gap-3">
+            <div
+              class="flex size-10 shrink-0 items-center justify-center rounded-xl border"
+              :class="
+                dev.player.online
+                  ? 'border-brand-500/30 bg-brand-500/15 text-brand-300'
+                  : 'border-white/[0.06] bg-slate-800/60 text-slate-500'
+              "
+            >
+              <Speaker class="size-5" />
+            </div>
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <h2 class="truncate text-base font-semibold text-white">{{ dev.name }}</h2>
 
-              <!-- Compact Status + RTT Pill with Hover Diagnostic Popover -->
-              <div class="group/diag relative inline-flex">
-                <button
-                  type="button"
-                  class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium transition"
-                  :class="
-                    dev.player.online
-                      ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300 hover:border-emerald-400/50'
-                      : 'border-slate-700 bg-slate-800 text-slate-400'
-                  "
-                  :title="dev.player.online ? '悬停查看连接诊断，点击测延迟' : '设备离线'"
-                  @click="dev.player.online && pingDevice(dev.id)"
-                >
-                  <span
-                    class="h-1.5 w-1.5 rounded-full"
-                    :class="dev.player.online ? 'bg-emerald-400' : 'bg-slate-500'"
-                  />
-                  <span>{{ dev.player.online ? '在线' : '离线' }}</span>
-                  <span
-                    v-if="
-                      dev.player.online &&
-                      dev.player.telemetry?.lastRttMs !== null &&
-                      dev.player.telemetry?.lastRttMs !== undefined
-                    "
-                    class="border-l border-emerald-500/30 pl-1.5 font-mono text-[11px] tabular-nums"
-                    :class="rttClass(dev.player.telemetry?.lastRttMs)"
+                <!-- Status + RTT pill with hover diagnostics popover -->
+                <div class="group/diag relative inline-flex">
+                  <button
+                    type="button"
+                    class="chip transition"
+                    :class="dev.player.online ? 'chip-ok hover:border-emerald-400/50' : 'chip-muted'"
+                    :aria-label="dev.player.online ? '连接诊断（点击测延迟）' : '设备离线'"
+                    @click="dev.player.online && control(dev.id, 'ping')"
                   >
-                    {{ pinging[dev.id] ? '...' : `${dev.player.telemetry.lastRttMs}ms` }}
-                  </span>
-                </button>
-
-                <!-- Floating Diagnostic Popover -->
-                <div
-                  class="pointer-events-none invisible absolute left-0 top-full z-30 mt-2 w-72 rounded-xl border border-slate-700/90 bg-slate-950/95 p-3.5 text-xs shadow-2xl backdrop-blur opacity-0 transition-all duration-150 group-hover/diag:pointer-events-auto group-hover/diag:visible group-hover/diag:opacity-100"
-                >
-                  <div class="mb-2 flex items-center justify-between border-b border-slate-800 pb-1.5">
-                    <span class="font-medium text-slate-200">连接与运行诊断</span>
-                    <button
-                      v-if="dev.player.online"
-                      type="button"
-                      :disabled="pinging[dev.id]"
-                      class="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-indigo-300 hover:bg-slate-700 disabled:opacity-50"
-                      @click.stop="pingDevice(dev.id)"
+                    <span class="status-dot size-1.5" :class="dev.player.online ? 'is-live bg-emerald-400' : 'bg-slate-500'" />
+                    {{ dev.player.online ? '在线' : '离线' }}
+                    <span
+                      v-if="dev.player.online && dev.player.telemetry?.lastRttMs != null"
+                      class="border-l border-emerald-500/30 pl-1 font-mono tabular-nums"
+                      :class="rttClass(dev.player.telemetry?.lastRttMs)"
                     >
-                      {{ pinging[dev.id] ? '探测中...' : '测延迟' }}
-                    </button>
-                  </div>
-                  <div class="grid grid-cols-2 gap-x-3 gap-y-1.5 font-mono text-[11px]">
-                    <div class="text-slate-500">RPC 延迟</div>
-                    <div class="text-right tabular-nums font-semibold" :class="rttClass(dev.player.telemetry?.lastRttMs)">
-                      {{
-                        dev.player.telemetry?.lastRttMs !== null && dev.player.telemetry?.lastRttMs !== undefined
-                          ? `${dev.player.telemetry.lastRttMs} ms`
-                          : '—'
-                      }}
-                    </div>
-                    <div class="text-slate-500">持续在线</div>
-                    <div class="text-right tabular-nums text-slate-200">
-                      {{ dev.player.online ? formatUptime(dev.player.telemetry?.connectedAt, nowMs) : '离线' }}
-                    </div>
-                    <div class="text-slate-500">最近取链</div>
-                    <div class="text-right tabular-nums text-slate-200">
-                      {{
-                        dev.player.telemetry?.lastResolveMs !== null && dev.player.telemetry?.lastResolveMs !== undefined
-                          ? `${dev.player.telemetry.lastResolveMs} ms`
-                          : '—'
-                      }}
-                    </div>
-                    <div class="text-slate-500">连接来源</div>
-                    <div class="text-right truncate text-slate-300">
-                      {{ dev.player.telemetry?.remoteIp || '—' }}
-                    </div>
-                    <div class="text-slate-500">Agent / Proto</div>
-                    <div class="text-right text-slate-300">
-                      v{{ dev.agentVersion || '-' }} / v{{ dev.player.telemetry?.proto ?? '-' }}
-                    </div>
-                    <div class="text-slate-500">事件 / 丢序</div>
-                    <div class="text-right tabular-nums text-slate-300">
-                      #{{ dev.player.telemetry?.eventSeq ?? 0 }} /
-                      <span :class="(dev.player.telemetry?.seqGaps ?? 0) > 0 ? 'text-amber-400' : ''">
-                        {{ dev.player.telemetry?.seqGaps ?? 0 }}
-                      </span>
-                    </div>
-                    <div class="text-slate-500">重连 / Epoch</div>
-                    <div class="text-right tabular-nums text-slate-300">
-                      {{ dev.player.telemetry?.reconnectCount ?? 0 }} / #{{ dev.player.epoch }}
-                    </div>
-                    <div class="text-slate-500">最近活跃</div>
-                    <div class="text-right text-slate-300">
-                      {{ formatRelativeSec(dev.player.telemetry?.lastEventAt, nowMs) }}
-                    </div>
-                    <div class="text-slate-500">语音控制态</div>
-                    <div class="text-right" :class="dev.player.activeControl ? 'text-emerald-400' : 'text-slate-400'">
-                      {{ dev.player.activeControl ? '接管中' : '放行' }}
+                      <LoaderCircle v-if="pending[dev.id] === 'ping'" class="inline size-3 animate-spin" />
+                      <template v-else>{{ dev.player.telemetry.lastRttMs }}ms</template>
+                    </span>
+                  </button>
+
+                  <div
+                    class="pointer-events-none invisible absolute left-0 top-full z-30 w-72 pt-2 opacity-0 transition-all duration-150 group-hover/diag:pointer-events-auto group-hover/diag:visible group-hover/diag:opacity-100"
+                  >
+                    <div class="rounded-xl border border-white/10 bg-slate-950/95 p-3.5 text-xs shadow-2xl backdrop-blur">
+                      <div class="mb-2 flex items-center justify-between border-b border-white/[0.06] pb-2">
+                        <span class="flex items-center gap-1.5 font-medium text-slate-200">
+                          <Activity class="size-3.5 text-brand-400" /> 连接与运行诊断
+                        </span>
+                        <button
+                          v-if="dev.player.online"
+                          type="button"
+                          :disabled="pending[dev.id] === 'ping'"
+                          class="btn btn-secondary btn-sm"
+                          @click.stop="control(dev.id, 'ping')"
+                        >
+                          <LoaderCircle v-if="pending[dev.id] === 'ping'" class="animate-spin" />
+                          <Radar v-else />
+                          测延迟
+                        </button>
+                      </div>
+                      <dl class="grid grid-cols-2 gap-x-3 gap-y-1.5 font-mono text-[11px]">
+                        <dt class="text-slate-500">RPC 延迟</dt>
+                        <dd class="text-right font-semibold tabular-nums" :class="rttClass(dev.player.telemetry?.lastRttMs)">
+                          {{ dev.player.telemetry?.lastRttMs != null ? `${dev.player.telemetry.lastRttMs} ms` : '—' }}
+                        </dd>
+                        <dt class="text-slate-500">持续在线</dt>
+                        <dd class="text-right tabular-nums text-slate-200">
+                          {{ dev.player.online ? formatUptime(dev.player.telemetry?.connectedAt, nowMs) : '离线' }}
+                        </dd>
+                        <dt class="text-slate-500">最近取链</dt>
+                        <dd class="text-right tabular-nums text-slate-200">
+                          {{ dev.player.telemetry?.lastResolveMs != null ? `${dev.player.telemetry.lastResolveMs} ms` : '—' }}
+                        </dd>
+                        <dt class="text-slate-500">连接来源</dt>
+                        <dd class="truncate text-right text-slate-300">{{ dev.player.telemetry?.remoteIp || '—' }}</dd>
+                        <dt class="text-slate-500">Agent / Proto</dt>
+                        <dd class="text-right text-slate-300">
+                          v{{ dev.agentVersion || '-' }} / v{{ dev.player.telemetry?.proto ?? '-' }}
+                        </dd>
+                        <dt class="text-slate-500">事件 / 丢序</dt>
+                        <dd class="text-right tabular-nums text-slate-300">
+                          #{{ dev.player.telemetry?.eventSeq ?? 0 }} /
+                          <span :class="(dev.player.telemetry?.seqGaps ?? 0) > 0 ? 'text-amber-400' : ''">
+                            {{ dev.player.telemetry?.seqGaps ?? 0 }}
+                          </span>
+                        </dd>
+                        <dt class="text-slate-500">重连 / Epoch</dt>
+                        <dd class="text-right tabular-nums text-slate-300">
+                          {{ dev.player.telemetry?.reconnectCount ?? 0 }} / #{{ dev.player.epoch }}
+                        </dd>
+                        <dt class="text-slate-500">最近活跃</dt>
+                        <dd class="text-right text-slate-300">
+                          {{ formatRelativeSec(dev.player.telemetry?.lastEventAt, nowMs) }}
+                        </dd>
+                        <dt class="text-slate-500">语音控制态</dt>
+                        <dd class="text-right" :class="dev.player.activeControl ? 'text-emerald-400' : 'text-slate-400'">
+                          {{ dev.player.activeControl ? '接管中' : '放行' }}
+                        </dd>
+                      </dl>
                     </div>
                   </div>
                 </div>
-              </div>
 
-              <span class="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-400">
-                {{ dev.player.phase }}
-              </span>
+                <span v-if="dev.player.online" class="chip" :class="PHASE_META[dev.player.phase].cls">
+                  <component
+                    :is="PHASE_META[dev.player.phase].icon"
+                    :class="dev.player.phase === 'loading' ? 'animate-spin' : ''"
+                  />
+                  {{ PHASE_META[dev.player.phase].label }}
+                </span>
+              </div>
+              <p class="mt-0.5 truncate text-[11px] text-slate-500">
+                {{ dev.model || '未绑定' }} · SN {{ dev.sn || '待首次连接绑定' }} · ROM {{ dev.rom || '-' }}
+              </p>
             </div>
-            <p class="mt-0.5 text-xs text-slate-500">
-              {{ dev.model || '未绑定' }} · SN: {{ dev.sn || '待首次连接绑定' }} · ROM: {{ dev.rom || '-' }}
-            </p>
           </div>
-          <button
-            v-if="dev.player.queue[dev.player.currentIndex]"
-            class="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-pink-300 hover:bg-pink-500/10"
-            @click="favoriteCurrent(dev)"
-          >
-            收藏当前
-          </button>
-        </div>
+        </header>
 
         <!-- Alert -->
         <div
           v-if="dev.player.alert"
-          class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+          class="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
         >
+          <CircleExclamationPoint class="mt-px size-3.5 shrink-0" />
           {{ dev.player.alert }}
         </div>
 
         <!-- Now playing -->
-        <div class="rounded-lg bg-slate-950/70 p-3.5">
-          <template v-if="dev.player.queue[dev.player.currentIndex]">
-            <div class="flex items-center justify-between gap-2">
-              <div class="min-w-0">
-                <div class="truncate font-medium text-white">
-                  {{ dev.player.queue[dev.player.currentIndex].track.title }}
+        <section class="card-inset p-3.5">
+          <template v-if="current(dev)">
+            <div class="flex items-center gap-3.5">
+              <CoverArt
+                :src="current(dev)!.track.picUrl"
+                size="size-16"
+                rounded="rounded-xl"
+                :spinning="dev.player.phase === 'playing'"
+              />
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2">
+                  <EqBars :playing="dev.player.phase === 'playing'" />
+                  <div class="truncate font-semibold text-white" :title="current(dev)!.track.title">
+                    {{ current(dev)!.track.title }}
+                  </div>
                 </div>
-                <div class="truncate text-xs text-slate-400">
-                  {{ dev.player.queue[dev.player.currentIndex].track.artist || '未知歌手' }}
-                  <span v-if="dev.player.queue[dev.player.currentIndex].track.album">
-                    · {{ dev.player.queue[dev.player.currentIndex].track.album }}
-                  </span>
+                <div class="mt-0.5 truncate text-xs text-slate-400">
+                  {{ current(dev)!.track.artist || '未知歌手' }}
+                  <span v-if="current(dev)!.track.album" class="text-slate-500"> · {{ current(dev)!.track.album }}</span>
                 </div>
-              </div>
-              <div class="flex shrink-0 flex-col items-end gap-1 text-xs text-slate-400">
-                <div class="flex items-center gap-1.5">
-                  <span
-                    class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                    :class="platformStyle(dev.player.queue[dev.player.currentIndex].track.platform).badgeClass"
-                  >
-                    <span
-                      class="h-1.5 w-1.5 rounded-full"
-                      :style="{ backgroundColor: platformStyle(dev.player.queue[dev.player.currentIndex].track.platform).dot }"
-                    />
-                    {{ platformStyle(dev.player.queue[dev.player.currentIndex].track.platform).name }}
-                  </span>
-                  <span class="rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[11px] text-indigo-300">
+                <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <PlatformBadge :platform="current(dev)!.track.platform" size="xs" />
+                  <span class="chip chip-brand px-1.5 py-px font-mono text-[10px]">
                     {{ dev.player.currentQuality || dev.qualityPref[0] }}
                   </span>
+                  <span v-if="dev.player.currentSourceName" class="truncate text-[10px] text-slate-500">
+                    via {{ dev.player.currentSourceName }}
+                  </span>
                 </div>
-                <span v-if="dev.player.currentSourceName" class="text-[11px] text-slate-500">
-                  音源：{{ dev.player.currentSourceName }}
-                </span>
               </div>
+              <button
+                class="btn-icon shrink-0 text-slate-400 hover:text-pink-400"
+                data-tip="收藏当前歌曲"
+                aria-label="收藏当前歌曲"
+                @click="favoriteCurrent(dev)"
+              >
+                <Heart />
+              </button>
             </div>
-            <div class="mt-3 space-y-1">
+
+            <div class="mt-3.5">
               <input
                 type="range"
+                class="range"
                 min="0"
                 :max="Math.max(1000, dev.player.durationMs || 0)"
                 step="1000"
                 :value="displayPositionMs(dev)"
+                :style="{ '--pct': rangePct(displayPositionMs(dev), dev.player.durationMs) }"
                 :disabled="!dev.player.durationMs || !dev.player.activeControl"
-                class="h-1.5 w-full cursor-pointer accent-indigo-500 disabled:cursor-default disabled:opacity-40"
+                :title="dev.player.activeControl ? '拖动跳转' : '当前非 XiaoAgent 接管播放，无法跳转'"
                 @input="draggingPos[dev.id] = Number(($event.target as HTMLInputElement).value)"
                 @change="commitSeek(dev.id, Number(($event.target as HTMLInputElement).value))"
               />
-              <div class="flex items-center justify-between text-xs text-slate-400 tabular-nums">
-                <span>{{ formatMs(displayPositionMs(dev)) }}</span>
+              <div class="mt-1 flex items-center justify-between font-mono text-[11px] tabular-nums text-slate-500">
+                <span :class="draggingPos[dev.id] !== undefined ? 'text-brand-300' : ''">
+                  {{ formatMs(displayPositionMs(dev)) }}
+                </span>
                 <span>{{ formatMs(dev.player.durationMs) }}</span>
               </div>
             </div>
           </template>
-          <div v-else class="py-2 text-center text-sm text-slate-500">当前空闲，输入歌名或对小爱说「播放歌曲 ...」</div>
-        </div>
+          <div v-else-if="!dev.player.online" class="flex flex-col items-center gap-1.5 py-4 text-center text-sm text-slate-500">
+            <WifiOff class="size-5" />
+            音箱离线，请检查音箱电源与 xiaoagent-speaker 进程
+          </div>
+          <div v-else class="flex flex-col items-center gap-1.5 py-4 text-center text-sm text-slate-500">
+            <ListMusic class="size-5 text-slate-600" />
+            <span>当前空闲 · 在下方点歌，或对小爱说「播放歌曲 …」</span>
+          </div>
+        </section>
 
-        <!-- Controls -->
-        <div class="flex flex-wrap items-center justify-between gap-2">
+        <!-- Transport controls -->
+        <div class="flex items-center justify-between gap-2">
+          <button
+            class="btn-icon"
+            :class="dev.player.loopMode !== 'list' ? 'text-brand-300' : ''"
+            :data-tip="`${LOOP_META[dev.player.loopMode].label}（点击切换）`"
+            :aria-label="LOOP_META[dev.player.loopMode].label"
+            :disabled="!dev.player.online"
+            @click="cycleLoop(dev)"
+          >
+            <component :is="LOOP_META[dev.player.loopMode].icon" />
+          </button>
+
           <div class="flex items-center gap-1.5">
             <button
-              class="rounded-lg bg-slate-800 px-3 py-1.5 text-sm hover:bg-slate-700"
+              class="btn-icon size-10"
+              data-tip="上一首"
+              aria-label="上一首"
+              :disabled="!dev.player.online || dev.player.queue.length === 0"
               @click="control(dev.id, 'prev')"
             >
-              上一首
+              <SkipBack class="size-5 fill-current" />
             </button>
             <button
-              v-if="dev.player.phase === 'playing'"
-              class="rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
-              @click="control(dev.id, 'pause')"
+              class="flex size-12 items-center justify-center rounded-full bg-linear-to-br from-brand-500 to-accent-500 text-white shadow-lg shadow-brand-500/30 transition hover:scale-105 hover:shadow-brand-500/50 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
+              :aria-label="dev.player.phase === 'playing' ? '暂停' : '播放'"
+              :disabled="!dev.player.online || pending[dev.id] === 'pause' || pending[dev.id] === 'resume'"
+              @click="control(dev.id, dev.player.phase === 'playing' ? 'pause' : 'resume')"
             >
-              暂停
+              <LoaderCircle
+                v-if="dev.player.phase === 'loading' || pending[dev.id] === 'pause' || pending[dev.id] === 'resume'"
+                class="size-5 animate-spin"
+              />
+              <Pause v-else-if="dev.player.phase === 'playing'" class="size-5 fill-current" />
+              <Play v-else class="ml-0.5 size-5 fill-current" />
             </button>
             <button
-              v-else
-              class="rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
-              @click="control(dev.id, 'resume')"
-            >
-              播放
-            </button>
-            <button
-              class="rounded-lg bg-slate-800 px-3 py-1.5 text-sm hover:bg-slate-700"
+              class="btn-icon size-10"
+              data-tip="下一首"
+              aria-label="下一首"
+              :disabled="!dev.player.online || dev.player.queue.length === 0"
               @click="control(dev.id, 'next')"
             >
-              下一首
-            </button>
-            <button
-              class="rounded-lg bg-rose-900/50 px-3 py-1.5 text-sm text-rose-200 hover:bg-rose-800/60"
-              @click="control(dev.id, 'stop')"
-            >
-              停止
+              <SkipForward class="size-5 fill-current" />
             </button>
           </div>
 
-          <select
-            :value="dev.player.loopMode"
-            class="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200"
-            @change="control(dev.id, 'loop_mode', { loopMode: ($event.target as HTMLSelectElement).value })"
+          <button
+            class="btn-icon hover:bg-rose-500/10 hover:text-rose-400"
+            data-tip="停止播放"
+            aria-label="停止播放"
+            :disabled="!dev.player.online || dev.player.phase === 'idle'"
+            @click="control(dev.id, 'stop')"
           >
-            <option v-for="(label, mode) in LOOP_LABELS" :key="mode" :value="mode">{{ label }}</option>
-          </select>
+            <Square class="fill-current" />
+          </button>
         </div>
 
         <!-- Volume -->
-        <div class="flex items-center gap-3 text-xs text-slate-400">
-          <span class="w-12 shrink-0">音量 {{ dev.player.volume }}</span>
+        <div class="flex items-center gap-2.5">
+          <button
+            class="btn-icon btn-icon-sm"
+            :data-tip="dev.player.volume === 0 ? '取消静音' : '静音'"
+            :aria-label="dev.player.volume === 0 ? '取消静音' : '静音'"
+            :disabled="!dev.player.online"
+            @click="toggleMute(dev)"
+          >
+            <VolumeX v-if="displayVolume(dev) === 0" class="text-rose-400" />
+            <Volume1 v-else-if="displayVolume(dev) < 50" />
+            <Volume2 v-else />
+          </button>
           <input
             type="range"
+            class="range"
             min="0"
             max="100"
-            :value="dev.player.volume"
-            class="w-full accent-indigo-500"
-            @change="control(dev.id, 'volume', { volume: Number(($event.target as HTMLInputElement).value) })"
+            :value="displayVolume(dev)"
+            :style="{ '--pct': `${displayVolume(dev)}%` }"
+            :disabled="!dev.player.online"
+            aria-label="音量"
+            @input="draggingVol[dev.id] = Number(($event.target as HTMLInputElement).value)"
+            @change="commitVolume(dev.id, Number(($event.target as HTMLInputElement).value))"
+            @keydown.up.prevent="nudgeVolume(dev, 5)"
+            @keydown.down.prevent="nudgeVolume(dev, -5)"
           />
+          <span class="w-8 shrink-0 text-right font-mono text-xs tabular-nums text-slate-400">{{ displayVolume(dev) }}</span>
         </div>
 
         <!-- Quick play -->
         <form class="flex gap-2" @submit.prevent="quickPlay(dev.id)">
-          <input
-            v-model="quickKeyword[dev.id]"
-            type="text"
-            placeholder="快速点歌（如：周杰伦 晴天）"
-            class="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
-          />
+          <div class="input-icon-wrap flex-1">
+            <Search />
+            <input
+              v-model="quickKeyword[dev.id]"
+              type="text"
+              enterkeyhint="go"
+              placeholder="快速点歌，如：周杰伦 晴天"
+              class="input"
+              :disabled="!dev.player.online"
+            />
+          </div>
           <button
             type="submit"
-            :disabled="busy[dev.id]"
-            class="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+            :disabled="busy[dev.id] || !dev.player.online || !(quickKeyword[dev.id] ?? '').trim()"
+            class="btn btn-primary"
           >
-            {{ busy[dev.id] ? '解析中...' : '点播' }}
+            <LoaderCircle v-if="busy[dev.id]" class="animate-spin" />
+            <Play v-else class="fill-current" />
+            {{ busy[dev.id] ? '解析中' : '点播' }}
           </button>
         </form>
 
         <!-- Queue drawer -->
-        <div class="border-t border-slate-800 pt-2">
-          <div class="flex items-center justify-between text-xs text-slate-400">
+        <section class="-mx-5 -mb-5 border-t border-white/[0.05]">
+          <div class="flex items-center justify-between px-5 py-2.5">
             <button
-              class="hover:text-white"
+              class="flex items-center gap-1.5 text-xs font-medium text-slate-400 transition hover:text-white"
+              :aria-expanded="!!expandedQueue[dev.id]"
               @click="expandedQueue[dev.id] = !expandedQueue[dev.id]"
             >
-              播放队列（{{ dev.player.queue.length }} 首）{{ expandedQueue[dev.id] ? '▲' : '▼' }}
+              <ListMusic class="size-3.5" />
+              播放队列
+              <span class="chip chip-muted px-1.5 py-0 tabular-nums">{{ dev.player.queue.length }}</span>
+              <ChevronDown class="size-3.5 transition-transform" :class="expandedQueue[dev.id] ? 'rotate-180' : ''" />
             </button>
             <button
               v-if="dev.player.queue.length > 0"
-              class="text-slate-500 hover:text-rose-400"
-              @click="queueOp(dev.id, { op: 'clear' })"
+              class="btn btn-ghost btn-sm hover:text-rose-400"
+              @click="clearQueue(dev)"
             >
-              清空队列
+              <ListX /> 清空
             </button>
           </div>
-          <ul
-            v-if="expandedQueue[dev.id] && dev.player.queue.length > 0"
-            class="mt-2 max-h-56 divide-y divide-slate-800/80 overflow-y-auto rounded-lg bg-slate-950/60 text-xs"
+          <div
+            class="grid transition-[grid-template-rows] duration-200"
+            :class="expandedQueue[dev.id] ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'"
           >
-            <li
-              v-for="(item, idx) in dev.player.queue"
-              :key="item.queueId"
-              class="flex items-center justify-between gap-2 px-3 py-2"
-              :class="idx === dev.player.currentIndex ? 'bg-indigo-500/15 text-indigo-200' : 'text-slate-300'"
-            >
-              <button
-                class="min-w-0 flex-1 truncate text-left hover:text-white"
-                @click="queueOp(dev.id, { op: 'select', index: idx })"
-              >
-                <span class="mr-1.5 text-slate-500">{{ idx + 1 }}.</span>
-                {{ item.track.title }}
-                <span class="text-slate-500"> - {{ item.track.artist }}</span>
-              </button>
-              <button
-                class="shrink-0 text-slate-500 hover:text-rose-400"
-                @click="queueOp(dev.id, { op: 'remove', queueId: item.queueId })"
-              >
-                移除
-              </button>
-            </li>
-          </ul>
-        </div>
-      </div>
+            <div class="overflow-hidden">
+              <p v-if="dev.player.queue.length === 0" class="px-5 pb-4 text-center text-xs text-slate-500">
+                队列为空，可在「搜歌点播」中将歌曲加入队列
+              </p>
+              <ul v-else class="max-h-64 overflow-y-auto px-2 pb-2">
+                <li
+                  v-for="(item, idx) in dev.player.queue"
+                  :key="item.queueId"
+                  class="group flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-xs transition"
+                  :class="idx === dev.player.currentIndex ? 'bg-brand-500/12 text-white' : 'text-slate-300 hover:bg-white/[0.04]'"
+                  @dblclick="queueOp(dev.id, { op: 'select', index: idx })"
+                >
+                  <span class="flex w-5 shrink-0 justify-center font-mono text-[10px] text-slate-500">
+                    <EqBars v-if="idx === dev.player.currentIndex" :playing="dev.player.phase === 'playing'" :bars="3" />
+                    <template v-else>
+                      <span class="group-hover:hidden">{{ idx + 1 }}</span>
+                      <button
+                        class="hidden text-brand-300 group-hover:inline"
+                        aria-label="播放此曲"
+                        @click="queueOp(dev.id, { op: 'select', index: idx })"
+                      >
+                        <Play class="size-3 fill-current" />
+                      </button>
+                    </template>
+                  </span>
+                  <button
+                    class="min-w-0 flex-1 truncate text-left"
+                    title="点击播放此曲"
+                    @click="queueOp(dev.id, { op: 'select', index: idx })"
+                  >
+                    <span :class="idx === dev.player.currentIndex ? 'font-medium text-brand-200' : ''">{{ item.track.title }}</span>
+                    <span class="text-slate-500"> · {{ item.track.artist || '未知歌手' }}</span>
+                  </button>
+                  <PlatformBadge :platform="item.track.platform" size="xs" class="hidden sm:inline-flex" />
+                  <button
+                    class="btn-icon btn-icon-sm opacity-0 hover:text-rose-400 group-hover:opacity-100 focus:opacity-100"
+                    aria-label="从队列移除"
+                    @click="queueOp(dev.id, { op: 'remove', queueId: item.queueId })"
+                  >
+                    <Trash />
+                  </button>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </section>
+      </article>
     </div>
   </div>
 </template>

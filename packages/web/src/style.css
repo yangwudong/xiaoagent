@@ -1,1 +1,266 @@
 @import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+
+  /* Brand: indigo → violet → fuchsia "sound wave" palette */
+  --color-brand-300: #a5b4fc;
+  --color-brand-400: #818cf8;
+  --color-brand-500: #6366f1;
+  --color-brand-600: #4f46e5;
+  --color-accent-400: #c084fc;
+  --color-accent-500: #a855f7;
+  --color-pink-glow: #e879f9;
+
+  --animate-eq: eq 1s ease-in-out infinite;
+  --animate-fade-in: fade-in 0.18s ease-out;
+  --animate-slide-in: slide-in 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+  --animate-shimmer: shimmer 1.4s linear infinite;
+
+  @keyframes eq {
+    0%, 100% { transform: scaleY(0.3); }
+    50% { transform: scaleY(1); }
+  }
+  @keyframes fade-in {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes slide-in {
+    from { opacity: 0; transform: translateX(24px) scale(0.98); }
+    to { opacity: 1; transform: translateX(0) scale(1); }
+  }
+  @keyframes shimmer {
+    from { background-position: -200% 0; }
+    to { background-position: 200% 0; }
+  }
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    @apply bg-slate-950 font-sans text-slate-100 antialiased;
+    background-image:
+      radial-gradient(60rem 30rem at 10% -10%, rgb(99 102 241 / 0.16), transparent 60%),
+      radial-gradient(50rem 26rem at 100% 0%, rgb(168 85 247 / 0.12), transparent 60%),
+      radial-gradient(40rem 30rem at 50% 120%, rgb(232 121 249 / 0.06), transparent 60%);
+    background-attachment: fixed;
+  }
+  #app {
+    /* clip (not hidden) keeps the sticky header working while preventing tooltip overflow */
+    overflow-x: clip;
+  }
+  ::selection {
+    @apply bg-brand-500/40 text-white;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(51 65 85 / 0.8) transparent;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-brand-400/70;
+  }
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  label[for],
+  select {
+    cursor: pointer;
+  }
+  code {
+    @apply font-mono;
+  }
+}
+
+@layer components {
+  /* ---------- Surfaces ---------- */
+  .card {
+    @apply rounded-2xl border border-white/[0.06] bg-slate-900/60 shadow-xl shadow-black/20 backdrop-blur-sm;
+  }
+  .card-inset {
+    @apply rounded-xl border border-white/[0.05] bg-slate-950/60;
+  }
+  .card-title {
+    @apply flex items-center gap-2 text-sm font-semibold text-slate-100;
+  }
+  .card-title > svg {
+    @apply size-4 text-brand-400;
+  }
+  .section-hint {
+    @apply text-xs leading-relaxed text-slate-400;
+  }
+
+  /* ---------- Buttons ---------- */
+  .btn {
+    @apply inline-flex select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium transition duration-150 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-45;
+  }
+  .btn > svg {
+    @apply size-4 shrink-0;
+  }
+  .btn-sm {
+    @apply px-2.5 py-1 text-xs;
+  }
+  .btn-sm > svg {
+    @apply size-3.5;
+  }
+  .btn-lg {
+    @apply px-5 py-2.5;
+  }
+  .btn-primary {
+    @apply bg-linear-to-r from-brand-500 to-accent-500 text-white shadow-lg shadow-brand-500/25 hover:brightness-110 hover:shadow-brand-500/40;
+  }
+  .btn-success {
+    @apply bg-emerald-600 text-white shadow-lg shadow-emerald-600/20 hover:bg-emerald-500;
+  }
+  .btn-secondary {
+    @apply border border-white/[0.08] bg-slate-800/70 text-slate-200 hover:border-white/15 hover:bg-slate-700/80 hover:text-white;
+  }
+  .btn-ghost {
+    @apply text-slate-400 hover:bg-white/[0.06] hover:text-white;
+  }
+  .btn-danger {
+    @apply border border-rose-500/25 bg-rose-500/10 text-rose-300 hover:border-rose-500/50 hover:bg-rose-500/20 hover:text-rose-200;
+  }
+  .btn-danger-solid {
+    @apply bg-rose-600 text-white shadow-lg shadow-rose-600/25 hover:bg-rose-500;
+  }
+  .btn-icon {
+    @apply inline-flex size-8 shrink-0 select-none items-center justify-center rounded-lg text-slate-400 transition duration-150 hover:bg-white/[0.07] hover:text-white active:scale-90 disabled:pointer-events-none disabled:opacity-35;
+  }
+  .btn-icon > svg {
+    @apply size-4;
+  }
+  .btn-icon-sm {
+    @apply size-7 rounded-md;
+  }
+  .btn-icon-sm > svg {
+    @apply size-3.5;
+  }
+
+  /* ---------- Form controls ---------- */
+  .input {
+    @apply w-full rounded-lg border border-white/[0.08] bg-slate-950/70 px-3 py-2 text-sm text-white placeholder-slate-500 transition focus:border-brand-500/70 focus:bg-slate-950 focus:outline-none focus:ring-4 focus:ring-brand-500/15 disabled:opacity-50;
+  }
+  .input-icon-wrap {
+    @apply relative;
+  }
+  .input-icon-wrap > svg:first-child {
+    @apply pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-500;
+  }
+  .input-icon-wrap > .input {
+    @apply pl-9;
+  }
+  .select {
+    @apply appearance-none rounded-lg border border-white/[0.08] bg-slate-950/70 bg-no-repeat py-2 pl-3 pr-8 text-sm text-slate-200 transition focus:border-brand-500/70 focus:outline-none focus:ring-4 focus:ring-brand-500/15;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-position: right 0.55rem center;
+  }
+  .select option {
+    @apply bg-slate-900 text-slate-200;
+  }
+  .field-label {
+    @apply mb-1.5 block text-xs font-medium text-slate-400;
+  }
+  .kbd {
+    @apply inline-flex h-5 min-w-5 items-center justify-center rounded border border-white/10 bg-slate-800/80 px-1 font-mono text-[10px] text-slate-400;
+  }
+
+  /* ---------- Chips / Badges ---------- */
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4;
+  }
+  .chip > svg {
+    @apply size-3 shrink-0;
+  }
+  .chip-muted {
+    @apply border-white/[0.07] bg-slate-800/60 text-slate-400;
+  }
+  .chip-brand {
+    @apply border-brand-500/30 bg-brand-500/15 text-brand-300;
+  }
+  .chip-ok {
+    @apply border-emerald-500/30 bg-emerald-500/12 text-emerald-300;
+  }
+  .chip-warn {
+    @apply border-amber-500/30 bg-amber-500/12 text-amber-300;
+  }
+  .chip-err {
+    @apply border-rose-500/30 bg-rose-500/12 text-rose-300;
+  }
+  .status-dot {
+    @apply relative inline-flex size-2 shrink-0 rounded-full;
+  }
+  .status-dot.is-live::after {
+    content: "";
+    @apply absolute inset-0 animate-ping rounded-full bg-inherit opacity-60;
+  }
+
+  /* ---------- Tooltip (CSS-only, via data-tip) ---------- */
+  [data-tip] {
+    @apply relative;
+  }
+  [data-tip]::after {
+    content: attr(data-tip);
+    @apply pointer-events-none absolute bottom-full left-1/2 z-50 mb-1.5 -translate-x-1/2 translate-y-1 whitespace-nowrap rounded-md border border-white/10 bg-slate-950/95 px-2 py-1 text-[11px] font-normal text-slate-200 opacity-0 shadow-lg transition duration-150;
+  }
+  [data-tip]:hover::after,
+  [data-tip]:focus-visible::after {
+    @apply translate-y-0 opacity-100;
+    transition-delay: 250ms;
+  }
+  @media (hover: none) {
+    [data-tip]::after {
+      display: none;
+    }
+  }
+
+  /* ---------- Skeleton ---------- */
+  .skeleton {
+    @apply animate-shimmer rounded-md;
+    background-image: linear-gradient(90deg, rgb(30 41 59 / 0.6) 0%, rgb(51 65 85 / 0.6) 50%, rgb(30 41 59 / 0.6) 100%);
+    background-size: 200% 100%;
+  }
+
+  /* ---------- Range slider with filled track (set --pct) ---------- */
+  .range {
+    --pct: 0%;
+    @apply h-1.5 w-full cursor-pointer appearance-none rounded-full bg-transparent disabled:cursor-default disabled:opacity-40;
+  }
+  .range::-webkit-slider-runnable-track {
+    @apply h-1.5 rounded-full;
+    background: linear-gradient(90deg, var(--color-brand-500), var(--color-accent-500)) 0 / var(--pct) 100% no-repeat, rgb(51 65 85 / 0.7);
+  }
+  .range::-moz-range-track {
+    @apply h-1.5 rounded-full;
+    background: linear-gradient(90deg, var(--color-brand-500), var(--color-accent-500)) 0 / var(--pct) 100% no-repeat, rgb(51 65 85 / 0.7);
+  }
+  .range::-webkit-slider-thumb {
+    @apply -mt-[3px] size-3 appearance-none rounded-full bg-white shadow-md shadow-black/40 transition-transform;
+  }
+  .range::-moz-range-thumb {
+    @apply size-3 rounded-full border-0 bg-white shadow-md shadow-black/40;
+  }
+  .range:not(:disabled):hover::-webkit-slider-thumb,
+  .range:not(:disabled):active::-webkit-slider-thumb {
+    @apply scale-125;
+  }
+  .range:disabled::-webkit-slider-thumb {
+    @apply opacity-0;
+  }
+
+  /* ---------- Misc ---------- */
+  .gradient-text {
+    @apply bg-linear-to-r from-brand-300 via-accent-400 to-pink-glow bg-clip-text text-transparent;
+  }
+  .empty-state {
+    @apply flex flex-col items-center justify-center gap-3 px-6 py-12 text-center;
+  }
+  .empty-state-icon {
+    @apply flex size-14 items-center justify-center rounded-2xl border border-white/[0.06] bg-linear-to-br from-brand-500/15 to-accent-500/10 text-brand-300;
+  }
+  .empty-state-icon > svg {
+    @apply size-7;
+  }
+}

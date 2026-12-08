@@ -1,5 +1,20 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
+import {
+  Check,
+  Copy,
+  KeyRound,
+  ListFilter,
+  MessageSquareText,
+  Mic,
+  Plus,
+  Regex,
+  Speaker,
+  Trash,
+  TriangleExclamationPoint,
+  WandSparkles,
+  X,
+} from '@lucide/vue';
 import type {
   DeviceWithPlayer,
   InterruptLevel,
@@ -9,6 +24,9 @@ import type {
   VoiceRuleRecord,
 } from '@xiaoagent/shared';
 import { api } from '../api';
+import { confirmDialog } from '../confirm';
+import { copyText, formatAgo, INTENT_LABELS } from '../ui';
+import ToggleSwitch from './ui/ToggleSwitch.vue';
 
 defineProps<{
   devices: DeviceWithPlayer[];
@@ -20,11 +38,30 @@ const emit = defineEmits<{
   refresh: [];
 }>();
 
+const RULE_INTENTS: VoiceIntentType[] = ['play_song', 'play_artist', 'play_playlist', 'stop', 'next'];
+
 const newDeviceName = ref('');
-const createdProvision = ref<{ token: string; agentConfig: Record<string, unknown> } | null>(null);
+const createdProvision = ref<{ token: string; agentConfig: Record<string, unknown>; title: string } | null>(null);
+const copied = ref(false);
 const rules = ref<VoiceRuleRecord[]>([]);
 const newRuleIntent = ref<VoiceIntentType>('play_song');
 const newRulePattern = ref('');
+const ruleInput = ref<HTMLInputElement | null>(null);
+const logFilter = ref<'all' | 'handled' | 'passed'>('all');
+
+const patternError = computed(() => {
+  if (!newRulePattern.value) return null;
+  try {
+    new RegExp(newRulePattern.value);
+    return null;
+  } catch (e) {
+    return (e as Error).message;
+  }
+});
+
+const configJson = computed(() =>
+  createdProvision.value ? JSON.stringify(createdProvision.value.agentConfig, null, 2) : ''
+);
 
 async function loadRules() {
   try {
@@ -38,19 +75,44 @@ async function loadRules() {
 onMounted(() => void loadRules());
 
 async function addDevice() {
-  if (!newDeviceName.value.trim()) return;
+  const name = newDeviceName.value.trim();
+  if (!name) return;
   try {
     const res = await api<{ token: string; agentConfig: Record<string, unknown> }>('/api/devices', {
       method: 'POST',
-      body: JSON.stringify({ name: newDeviceName.value.trim() }),
+      body: JSON.stringify({ name }),
     });
-    createdProvision.value = res;
+    createdProvision.value = { ...res, title: `「${name}」的部署配置` };
+    copied.value = false;
     newDeviceName.value = '';
-    emit('notify', '设备已添加，请立即复制下方一次性 Token（关闭后不可再看）');
+    emit('notify', '设备已添加，请立即复制下方一次性配置（关闭后不可再看）');
     emit('refresh');
   } catch (e) {
     emit('notify', (e as Error).message, true);
   }
+}
+
+async function copyConfig() {
+  const ok = await copyText(configJson.value);
+  if (ok) {
+    copied.value = true;
+    setTimeout(() => (copied.value = false), 2000);
+  } else {
+    emit('notify', '复制失败，请手动选中复制', true);
+  }
+}
+
+async function closeProvision() {
+  if (!copied.value) {
+    const ok = await confirmDialog({
+      title: '确定关闭？',
+      message: 'Token 只显示这一次，你还没有复制配置。关闭后只能通过「轮换 Token」重新生成。',
+      confirmText: '仍然关闭',
+      danger: true,
+    });
+    if (!ok) return;
+  }
+  createdProvision.value = null;
 }
 
 async function updateDevice(
@@ -72,24 +134,37 @@ async function updateDevice(
   }
 }
 
-async function rotateToken(id: string) {
-  if (!confirm('轮换 Token 后旧音箱连接将失效，需要更新音箱 config.json，确定？')) return;
+async function rotateToken(d: DeviceWithPlayer) {
+  const ok = await confirmDialog({
+    title: `轮换「${d.name}」的 Token？`,
+    message: '旧 Token 会立即失效，音箱将断开，需要用新配置覆盖音箱上的 /data/xiaoagent/config.json。',
+    confirmText: '轮换',
+    danger: true,
+  });
+  if (!ok) return;
   try {
     const res = await api<{ token: string; agentConfig: Record<string, unknown> }>(
-      `/api/devices/${id}/rotate-token`,
+      `/api/devices/${d.id}/rotate-token`,
       { method: 'POST' }
     );
-    createdProvision.value = res;
+    createdProvision.value = { ...res, title: `「${d.name}」的新部署配置` };
+    copied.value = false;
     emit('notify', '新 Token 已生成');
   } catch (e) {
     emit('notify', (e as Error).message, true);
   }
 }
 
-async function removeDevice(id: string) {
-  if (!confirm('确定删除该音箱设备？')) return;
+async function removeDevice(d: DeviceWithPlayer) {
+  const ok = await confirmDialog({
+    title: `删除音箱「${d.name}」？`,
+    message: '删除后该音箱将无法连接，播放队列与设置也会一并清除。',
+    confirmText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
   try {
-    await api(`/api/devices/${id}`, { method: 'DELETE' });
+    await api(`/api/devices/${d.id}`, { method: 'DELETE' });
     emit('notify', '设备已删除');
     emit('refresh');
   } catch (e) {
@@ -98,7 +173,7 @@ async function removeDevice(id: string) {
 }
 
 async function addRule() {
-  if (!newRulePattern.value.trim()) return;
+  if (!newRulePattern.value.trim() || patternError.value) return;
   try {
     await api('/api/voice/rules', {
       method: 'POST',
@@ -112,9 +187,28 @@ async function addRule() {
   }
 }
 
-async function deleteRule(id: string) {
+async function toggleRule(r: VoiceRuleRecord) {
   try {
-    await api(`/api/voice/rules/${id}`, { method: 'DELETE' });
+    await api(`/api/voice/rules/${r.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled: !r.enabled }),
+    });
+    await loadRules();
+  } catch (e) {
+    emit('notify', (e as Error).message, true);
+  }
+}
+
+async function deleteRule(r: VoiceRuleRecord) {
+  const ok = await confirmDialog({
+    title: '删除这条口令规则？',
+    message: r.pattern,
+    confirmText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(`/api/voice/rules/${r.id}`, { method: 'DELETE' });
     await loadRules();
   } catch (e) {
     emit('notify', (e as Error).message, true);
@@ -125,66 +219,88 @@ function prefillFromLog(text: string) {
   const escaped = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   newRuleIntent.value = 'play_song';
   newRulePattern.value = `^${escaped.slice(0, 4)}\\s*(.+)$`;
+  ruleInput.value?.focus();
+  ruleInput.value?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function filteredLogs(logs: VoiceLogRecord[]) {
+  if (logFilter.value === 'handled') return logs.filter((l) => l.handled);
+  if (logFilter.value === 'passed') return logs.filter((l) => !l.handled);
+  return logs;
 }
 </script>
 
 <template>
-  <div class="space-y-6">
+  <div class="space-y-5">
     <!-- Add device -->
-    <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
-      <h3 class="font-medium text-white">添加小爱音箱（独立 Token，首次 hello 自动绑定 SN）</h3>
+    <section class="card space-y-3 p-4">
+      <div>
+        <h3 class="card-title"><Plus /> 添加小爱音箱</h3>
+        <p class="section-hint mt-0.5">每台音箱独立 Token，首次 hello 时自动绑定 SN。</p>
+      </div>
       <form class="flex gap-2" @submit.prevent="addDevice">
-        <input
-          v-model="newDeviceName"
-          type="text"
-          placeholder="设备名称（如：次卧、客厅）"
-          class="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-        />
-        <button class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500">
-          添加设备
-        </button>
+        <div class="input-icon-wrap flex-1">
+          <Speaker />
+          <input v-model="newDeviceName" type="text" placeholder="设备名称（如：次卧、客厅）" class="input" />
+        </div>
+        <button class="btn btn-primary" :disabled="!newDeviceName.trim()"><Plus /> 添加设备</button>
       </form>
 
-      <div
-        v-if="createdProvision"
-        class="rounded-lg border border-emerald-500/40 bg-emerald-950/30 p-3 text-xs space-y-2"
-      >
-        <div class="flex items-center justify-between text-emerald-300 font-medium">
-          <span>一次性设备配置（/data/xiaoagent/config.json）</span>
-          <button class="text-slate-400 hover:text-white" @click="createdProvision = null">关闭</button>
+      <div v-if="createdProvision" class="animate-fade-in space-y-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] p-3.5 text-xs">
+        <div class="flex items-center justify-between gap-2">
+          <span class="flex items-center gap-1.5 font-medium text-emerald-300">
+            <KeyRound class="size-3.5" /> {{ createdProvision.title }}
+          </span>
+          <div class="flex items-center gap-1">
+            <button class="btn btn-sm" :class="copied ? 'btn-success' : 'btn-secondary'" @click="copyConfig">
+              <Check v-if="copied" />
+              <Copy v-else />
+              {{ copied ? '已复制' : '复制配置' }}
+            </button>
+            <button class="btn-icon btn-icon-sm" aria-label="关闭" @click="closeProvision"><X /></button>
+          </div>
         </div>
-        <pre class="overflow-x-auto rounded bg-slate-950 p-2.5 text-emerald-200">{{ JSON.stringify(createdProvision.agentConfig, null, 2) }}</pre>
+        <p class="flex items-center gap-1.5 text-amber-300/90">
+          <TriangleExclamationPoint class="size-3.5 shrink-0" />
+          Token 仅显示一次。请写入音箱 <code class="rounded bg-slate-950/60 px-1">/data/xiaoagent/config.json</code>
+        </p>
+        <pre class="overflow-x-auto rounded-lg bg-slate-950/80 p-3 font-mono text-[11px] leading-relaxed text-emerald-200">{{ configJson }}</pre>
       </div>
-    </div>
+    </section>
 
     <!-- Per-device settings -->
     <div class="grid gap-4 md:grid-cols-2">
-      <div
-        v-for="d in devices"
-        :key="d.id"
-        class="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3 text-xs"
-      >
-        <div class="flex items-center justify-between">
-          <div>
-            <div class="text-sm font-semibold text-white">{{ d.name }}</div>
-            <div class="text-slate-500">ID: {{ d.id }} · SN: {{ d.sn || '未绑定' }}</div>
+      <article v-for="d in devices" :key="d.id" class="card space-y-4 p-4 text-xs">
+        <div class="flex items-start justify-between gap-2">
+          <div class="flex min-w-0 items-center gap-2.5">
+            <div
+              class="flex size-9 shrink-0 items-center justify-center rounded-lg"
+              :class="d.player.online ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800/70 text-slate-500'"
+            >
+              <Speaker class="size-4.5" />
+            </div>
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5 text-sm font-semibold text-white">
+                {{ d.name }}
+                <span class="status-dot size-1.5" :class="d.player.online ? 'bg-emerald-400' : 'bg-slate-600'" />
+              </div>
+              <div class="truncate font-mono text-[10px] text-slate-500">{{ d.id }} · SN {{ d.sn || '未绑定' }}</div>
+            </div>
           </div>
-          <div class="space-x-1.5">
-            <button class="rounded bg-slate-800 px-2.5 py-1 hover:bg-slate-700" @click="rotateToken(d.id)">
-              轮换 Token
-            </button>
-            <button class="rounded bg-rose-900/50 px-2.5 py-1 text-rose-200" @click="removeDevice(d.id)">
-              删除
+          <div class="flex items-center gap-0.5">
+            <button class="btn-icon" data-tip="轮换 Token" aria-label="轮换 Token" @click="rotateToken(d)"><KeyRound /></button>
+            <button class="btn-icon hover:bg-rose-500/10 hover:text-rose-400" data-tip="删除设备" aria-label="删除设备" @click="removeDevice(d)">
+              <Trash />
             </button>
           </div>
         </div>
 
-        <div class="grid grid-cols-2 gap-3">
-          <label class="space-y-1">
-            <span class="text-slate-400">音质偏好</span>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label>
+            <span class="field-label">音质偏好</span>
             <select
               :value="d.qualityPref[0]"
-              class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-200"
+              class="select w-full text-xs"
               @change="
                 updateDevice(d.id, {
                   qualityPref:
@@ -198,103 +314,141 @@ function prefillFromLog(text: string) {
               <option value="flac">FLAC → 320k → 128k</option>
             </select>
           </label>
-
-          <label class="space-y-1">
-            <span class="text-slate-400">防抢答打断级别</span>
+          <label>
+            <span class="field-label">防抢答打断级别</span>
             <select
               :value="d.interruptLevel"
-              class="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-200"
-              @change="
-                updateDevice(d.id, {
-                  interruptLevel: ($event.target as HTMLSelectElement).value as InterruptLevel,
-                })
-              "
+              class="select w-full text-xs"
+              @change="updateDevice(d.id, { interruptLevel: ($event.target as HTMLSelectElement).value as InterruptLevel })"
             >
-              <option value="tier1">一级：静音窗口 + stop（无重启）</option>
-              <option value="tier2">二级：restart_aivs（需音箱本地开启）</option>
+              <option value="tier1">一级：静音窗口 + stop</option>
+              <option value="tier2">二级：restart_aivs</option>
             </select>
           </label>
         </div>
 
-        <div class="flex flex-wrap gap-4 pt-1">
-          <label class="flex items-center gap-2 text-slate-300">
-            <input
-              type="checkbox"
-              :checked="d.looseMode"
-              @change="updateDevice(d.id, { looseMode: ($event.target as HTMLInputElement).checked })"
+        <div class="divide-y divide-white/[0.04] rounded-xl border border-white/[0.05] bg-slate-950/40">
+          <div class="flex items-center justify-between gap-3 px-3 py-2.5">
+            <div>
+              <div class="text-slate-200">宽松模式</div>
+              <div class="text-[11px] text-slate-500">拦截「播放 + 任意词」，排除黑名单</div>
+            </div>
+            <ToggleSwitch
+              :model-value="d.looseMode"
+              size="sm"
+              label="宽松模式"
+              @update:model-value="(v: boolean) => updateDevice(d.id, { looseMode: v })"
             />
-            宽松模式（拦截「播放+任意词」但排除黑名单）
-          </label>
-          <label class="flex items-center gap-2 text-slate-300">
-            <input
-              type="checkbox"
-              :checked="d.autoAppendArtist"
-              @change="updateDevice(d.id, { autoAppendArtist: ($event.target as HTMLInputElement).checked })"
+          </div>
+          <div class="flex items-center justify-between gap-3 px-3 py-2.5">
+            <div>
+              <div class="text-slate-200">自动续歌</div>
+              <div class="text-[11px] text-slate-500">点歌后后台追加同歌手热门曲</div>
+            </div>
+            <ToggleSwitch
+              :model-value="d.autoAppendArtist"
+              size="sm"
+              label="自动续歌"
+              @update:model-value="(v: boolean) => updateDevice(d.id, { autoAppendArtist: v })"
             />
-            点歌后后台追加同歌手热门曲
-          </label>
+          </div>
         </div>
-      </div>
+      </article>
     </div>
 
-    <!-- Custom Voice Rules + Logs -->
+    <!-- Voice rules + logs -->
     <div class="grid gap-4 lg:grid-cols-2">
-      <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
-        <h3 class="text-sm font-medium text-white">自定义语音口令正则</h3>
-        <form class="flex gap-2" @submit.prevent="addRule">
-          <select
-            v-model="newRuleIntent"
-            class="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
-          >
-            <option value="play_song">点歌</option>
-            <option value="play_artist">播歌手</option>
-            <option value="play_playlist">播歌单</option>
-            <option value="stop">停止</option>
-            <option value="next">下一首</option>
-          </select>
-          <input
-            v-model="newRulePattern"
-            type="text"
-            placeholder="正则表达式（如 ^给我放(.+)$）"
-            class="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
-          />
-          <button class="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs text-white">添加</button>
+      <section class="card space-y-3 p-4">
+        <div>
+          <h3 class="card-title"><Regex /> 自定义语音口令</h3>
+          <p class="section-hint mt-0.5">正则第一个捕获组作为参数（如歌名），按优先级匹配。</p>
+        </div>
+        <form class="space-y-1.5" @submit.prevent="addRule">
+          <div class="flex gap-2">
+            <select v-model="newRuleIntent" class="select text-xs">
+              <option v-for="i in RULE_INTENTS" :key="i" :value="i">{{ INTENT_LABELS[i] }}</option>
+            </select>
+            <input
+              ref="ruleInput"
+              v-model="newRulePattern"
+              type="text"
+              placeholder="如 ^给我放(.+)$"
+              class="input flex-1 font-mono text-xs"
+              :class="patternError ? 'border-rose-500/60 focus:border-rose-500 focus:ring-rose-500/15' : ''"
+            />
+            <button class="btn btn-primary btn-sm" :disabled="!newRulePattern.trim() || !!patternError"><Plus /> 添加</button>
+          </div>
+          <p v-if="patternError" class="text-[11px] text-rose-400">正则无效：{{ patternError }}</p>
         </form>
-        <ul class="divide-y divide-slate-800 text-xs">
-          <li v-for="r in rules" :key="r.id" class="flex items-center justify-between py-2">
-            <span>
-              <span class="rounded bg-slate-800 px-1.5 py-0.5 text-indigo-300">{{ r.intent }}</span>
-              <code class="ml-2 text-slate-300">{{ r.pattern }}</code>
-            </span>
-            <button class="text-rose-400 hover:underline" @click="deleteRule(r.id)">删除</button>
-          </li>
-        </ul>
-      </div>
-
-      <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-2">
-        <h3 class="text-sm font-medium text-white">实时语音识别日志</h3>
-        <ul class="max-h-72 divide-y divide-slate-800/70 overflow-y-auto text-xs">
-          <li v-for="l in voiceLogs" :key="l.id" class="flex items-center justify-between gap-2 py-2">
-            <div class="min-w-0">
-              <span class="text-slate-500">[{{ l.deviceName }}]</span>
-              <span class="ml-1 text-white">{{ l.rawText }}</span>
-              <span
-                class="ml-2 rounded px-1.5 py-0.5 text-[10px]"
-                :class="l.handled ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-400'"
-              >
-                {{ l.matchedIntent ? `${l.matchedIntent}${l.arg ? ': ' + l.arg : ''}` : '放行' }}
-              </span>
-            </div>
+        <p v-if="rules.length === 0" class="py-4 text-center text-xs text-slate-500">暂无自定义规则</p>
+        <ul v-else class="max-h-72 divide-y divide-white/[0.04] overflow-y-auto">
+          <li v-for="r in rules" :key="r.id" class="group flex items-center gap-2.5 py-2 text-xs" :class="r.enabled ? '' : 'opacity-50'">
+            <span class="chip chip-brand shrink-0">{{ INTENT_LABELS[r.intent] ?? r.intent }}</span>
+            <code class="min-w-0 flex-1 truncate text-slate-300" :title="r.pattern">{{ r.pattern }}</code>
+            <span v-if="r.isDefault" class="chip chip-muted shrink-0">内置</span>
+            <ToggleSwitch :model-value="r.enabled" size="sm" label="启用规则" @update:model-value="toggleRule(r)" />
             <button
-              v-if="!l.handled"
-              class="shrink-0 text-indigo-400 hover:underline"
-              @click="prefillFromLog(l.rawText)"
+              v-if="!r.isDefault"
+              class="btn-icon btn-icon-sm hover:text-rose-400"
+              aria-label="删除规则"
+              @click="deleteRule(r)"
             >
-              建规则
+              <Trash />
             </button>
           </li>
         </ul>
-      </div>
+      </section>
+
+      <section class="card space-y-3 p-4">
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="card-title"><MessageSquareText /> 实时语音识别日志</h3>
+          <div class="flex items-center gap-0.5 rounded-lg border border-white/[0.06] bg-slate-950/50 p-0.5 text-[11px]">
+            <ListFilter class="mx-1 size-3 text-slate-500" />
+            <button
+              v-for="f in [
+                { k: 'all', l: '全部' },
+                { k: 'handled', l: '已接管' },
+                { k: 'passed', l: '放行' },
+              ] as const"
+              :key="f.k"
+              class="rounded-md px-2 py-0.5 transition"
+              :class="logFilter === f.k ? 'bg-white/[0.08] text-white' : 'text-slate-500 hover:text-slate-200'"
+              @click="logFilter = f.k"
+            >
+              {{ f.l }}
+            </button>
+          </div>
+        </div>
+        <div v-if="filteredLogs(voiceLogs).length === 0" class="flex flex-col items-center gap-2 py-8 text-xs text-slate-500">
+          <Mic class="size-5 text-slate-600" />
+          对小爱说点什么，识别结果会实时出现在这里
+        </div>
+        <ul v-else class="max-h-80 divide-y divide-white/[0.04] overflow-y-auto">
+          <li v-for="l in filteredLogs(voiceLogs)" :key="l.id" class="group flex items-center gap-2 py-2 text-xs">
+            <span class="w-14 shrink-0 text-[10px] text-slate-500" :title="new Date(l.createdAt).toLocaleString()">{{ formatAgo(l.createdAt) }}</span>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5">
+                <span class="shrink-0 text-slate-500">{{ l.deviceName }}</span>
+                <span class="truncate text-slate-100">「{{ l.rawText }}」</span>
+              </div>
+            </div>
+            <span
+              class="chip shrink-0"
+              :class="l.handled ? 'chip-ok' : 'chip-muted'"
+              :title="l.arg ?? ''"
+            >
+              {{ l.matchedIntent ? `${INTENT_LABELS[l.matchedIntent] ?? l.matchedIntent}${l.arg ? '：' + l.arg : ''}` : '放行' }}
+            </span>
+            <button
+              v-if="!l.handled"
+              class="btn btn-ghost btn-sm shrink-0 text-brand-300 opacity-0 group-hover:opacity-100 focus:opacity-100"
+              @click="prefillFromLog(l.rawText)"
+            >
+              <WandSparkles /> 建规则
+            </button>
+          </li>
+        </ul>
+      </section>
     </div>
   </div>
 </template>

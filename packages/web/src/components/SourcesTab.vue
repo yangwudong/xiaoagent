@@ -1,9 +1,37 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
+import {
+  ArrowDown,
+  ArrowUp,
+  BadgeCheck,
+  CircleCheck,
+  CircleExclamationPoint,
+  CircleX,
+  CloudDownload,
+  FileCode,
+  FlaskConical,
+  Link,
+  LoaderCircle,
+  Megaphone,
+  Package,
+  PackagePlus,
+  Puzzle,
+  RefreshCw,
+  RotateCw,
+  ShieldExclamationPoint,
+  Trash,
+  Upload,
+  X,
+  Zap,
+} from '@lucide/vue';
 import type { SourceSummary, SourceTestReport } from '@xiaoagent/shared';
 import { api, platformStyle } from '../api';
+import { confirmDialog } from '../confirm';
+import { HEALTH_META } from '../ui';
+import PlatformBadge from './ui/PlatformBadge.vue';
+import ToggleSwitch from './ui/ToggleSwitch.vue';
 
-defineProps<{
+const props = defineProps<{
   sources: SourceSummary[];
 }>();
 
@@ -14,15 +42,31 @@ const emit = defineEmits<{
 
 const lxUrl = ref('');
 const lxCode = ref('');
-const importing = ref(false);
-const testingId = ref<string | null>(null);
+const lxFileName = ref('');
+const importing = ref<'lx' | 'alix' | null>(null);
+const dragOver = ref(false);
+const rowBusy = ref<Record<string, string | undefined>>({});
 const testingAll = ref(false);
 const testKeyword = ref('周杰伦 晴天');
 const testReports = ref<Record<string, SourceTestReport>>({});
 
+const healthyCount = computed(() => props.sources.filter((s) => s.enabled && s.health === 'healthy').length);
+const enabledCount = computed(() => props.sources.filter((s) => s.enabled).length);
+
+async function withRow(id: string, op: string, fn: () => Promise<void>) {
+  rowBusy.value[id] = op;
+  try {
+    await fn();
+  } catch (e) {
+    emit('notify', (e as Error).message, true);
+  } finally {
+    rowBusy.value[id] = undefined;
+  }
+}
+
 async function importLx() {
   if (!lxUrl.value.trim() && !lxCode.value.trim()) return;
-  importing.value = true;
+  importing.value = 'lx';
   try {
     await api('/api/sources/lx', {
       method: 'POST',
@@ -33,26 +77,27 @@ async function importLx() {
     });
     lxUrl.value = '';
     lxCode.value = '';
+    lxFileName.value = '';
     emit('notify', '洛雪自定义源已导入并初始化');
     emit('refresh');
   } catch (e) {
     emit('notify', (e as Error).message, true);
   } finally {
-    importing.value = false;
+    importing.value = null;
   }
 }
 
 async function onLxFileUpload(ev: Event) {
-  const file = (ev.target as HTMLInputElement).files?.[0];
-  if (!file) return;
-  lxCode.value = await file.text();
-}
-
-async function onAlixUpload(ev: Event) {
   const input = ev.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
-  importing.value = true;
+  lxCode.value = await file.text();
+  lxFileName.value = file.name;
+  input.value = '';
+}
+
+async function uploadAlix(file: File) {
+  importing.value = 'alix';
   try {
     const fd = new FormData();
     fd.append('file', file);
@@ -62,73 +107,78 @@ async function onAlixUpload(ev: Event) {
   } catch (e) {
     emit('notify', (e as Error).message, true);
   } finally {
-    importing.value = false;
-    input.value = '';
+    importing.value = null;
   }
 }
 
-async function toggleSource(s: SourceSummary) {
-  try {
+function onAlixPick(ev: Event) {
+  const input = ev.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (file) void uploadAlix(file);
+}
+
+function onAlixDrop(ev: DragEvent) {
+  dragOver.value = false;
+  const file = ev.dataTransfer?.files?.[0];
+  if (!file) return;
+  if (!/\.(alix|tar)$/i.test(file.name)) {
+    emit('notify', '仅支持 .alix / .tar 扩展包', true);
+    return;
+  }
+  void uploadAlix(file);
+}
+
+function toggleSource(s: SourceSummary) {
+  return withRow(s.id, 'toggle', async () => {
     await api(`/api/sources/${s.id}`, {
       method: 'PATCH',
       body: JSON.stringify({ enabled: !s.enabled }),
     });
+    emit('notify', `${s.name} 已${s.enabled ? '停用' : '启用'}`);
     emit('refresh');
-  } catch (e) {
-    emit('notify', (e as Error).message, true);
-  }
+  });
 }
 
-async function changePriority(s: SourceSummary, delta: number) {
-  try {
+function changePriority(s: SourceSummary, delta: number) {
+  return withRow(s.id, 'priority', async () => {
     await api(`/api/sources/${s.id}`, {
       method: 'PATCH',
       body: JSON.stringify({ priority: Math.max(1, s.priority + delta) }),
     });
     emit('refresh');
-  } catch (e) {
-    emit('notify', (e as Error).message, true);
-  }
+  });
 }
 
-async function reloadSource(id: string) {
-  try {
-    await api(`/api/sources/${id}/reload`, { method: 'POST' });
-    emit('notify', '音源子进程已重启');
+function reloadSource(s: SourceSummary) {
+  return withRow(s.id, 'reload', async () => {
+    await api(`/api/sources/${s.id}/reload`, { method: 'POST' });
+    emit('notify', `${s.name} 子进程已重启`);
     emit('refresh');
-  } catch (e) {
-    emit('notify', (e as Error).message, true);
-  }
+  });
 }
 
-async function updateFromUrl(id: string) {
-  try {
-    await api(`/api/sources/${id}/update`, { method: 'POST' });
-    emit('notify', '已从远程 URL 更新音源');
+function updateFromUrl(s: SourceSummary) {
+  return withRow(s.id, 'update', async () => {
+    await api(`/api/sources/${s.id}/update`, { method: 'POST' });
+    emit('notify', `${s.name} 已从远程 URL 更新`);
     emit('refresh');
-  } catch (e) {
-    emit('notify', (e as Error).message, true);
-  }
+  });
 }
 
-async function testSource(id: string) {
-  testingId.value = id;
-  try {
-    const report = await api<SourceTestReport>(`/api/sources/${id}/test`, {
+function testSource(s: SourceSummary) {
+  return withRow(s.id, 'test', async () => {
+    const report = await api<SourceTestReport>(`/api/sources/${s.id}/test`, {
       method: 'POST',
       body: JSON.stringify({ keyword: testKeyword.value.trim() || '周杰伦 晴天', quality: '320k' }),
     });
-    testReports.value[id] = report;
+    testReports.value[s.id] = report;
     emit(
       'notify',
       `${report.sourceName} 检测完成：${report.passedPlatforms}/${report.totalPlatforms} 个平台可用`,
       !report.ok
     );
-  } catch (e) {
-    emit('notify', (e as Error).message, true);
-  } finally {
-    testingId.value = null;
-  }
+  });
 }
 
 async function testAllSources() {
@@ -150,221 +200,274 @@ async function testAllSources() {
   }
 }
 
-async function deleteSource(id: string) {
-  if (!confirm('确定删除此音源？')) return;
-  try {
-    await api(`/api/sources/${id}`, { method: 'DELETE' });
+async function deleteSource(s: SourceSummary) {
+  const ok = await confirmDialog({
+    title: `删除音源「${s.name}」？`,
+    message: '删除后该音源脚本与配置将被移除，需要重新导入才能使用。',
+    confirmText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+  await withRow(s.id, 'delete', async () => {
+    await api(`/api/sources/${s.id}`, { method: 'DELETE' });
     emit('notify', '音源已删除');
     emit('refresh');
-  } catch (e) {
-    emit('notify', (e as Error).message, true);
-  }
+  });
+}
+
+function failClass(rate: number): string {
+  if (rate >= 0.5) return 'text-rose-400';
+  if (rate >= 0.15) return 'text-amber-300';
+  return 'text-slate-400';
 }
 </script>
 
 <template>
-  <div class="space-y-6">
-    <!-- Security Trust Warning (ADR-001 §3, ADR-003 §1) -->
-    <div class="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-200 leading-relaxed">
-      <strong class="font-semibold">安全提示：</strong>
-      本软件不内置任何音源。导入第三方音源脚本 / 扩展相当于在容器内以独立受限子进程执行代码（Node 26 Permission Model 禁直连网络、网络统一经主进程桥接并默认拦截内网 SSRF）。
-      <strong>请仅导入你信任来源的洛雪脚本（.js）或 any-listen 扩展（.alix）</strong>。
+  <div class="space-y-5">
+    <!-- Security notice -->
+    <div class="flex gap-3 rounded-2xl border border-amber-500/25 bg-amber-500/[0.07] p-4 text-xs leading-relaxed text-amber-100/90">
+      <ShieldExclamationPoint class="mt-0.5 size-5 shrink-0 text-amber-400" />
+      <div>
+        <strong class="font-semibold text-amber-200">仅导入你信任来源的音源。</strong>
+        本软件不内置任何音源；第三方脚本 / 扩展会在容器内以独立受限子进程执行（Node Permission Model 禁直连网络，网络统一经主进程桥接并默认拦截内网 SSRF）。
+      </div>
     </div>
 
-    <!-- Import Panels -->
+    <!-- Import panels -->
     <div class="grid gap-4 md:grid-cols-2">
-      <!-- LX Import -->
-      <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
-        <h3 class="font-medium text-white">导入洛雪自定义源（.js）</h3>
-        <input
-          v-model="lxUrl"
-          type="url"
-          placeholder="脚本远程 URL（可选，支持后续一键更新）"
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500"
-        />
-        <div class="flex items-center justify-between text-xs text-slate-400">
-          <span>或直接选择本地 .js 文件 / 粘贴代码：</span>
-          <label class="cursor-pointer text-indigo-400 hover:underline">
-            选择 .js 文件
-            <input type="file" accept=".js" class="hidden" @change="onLxFileUpload" />
-          </label>
+      <div class="card flex flex-col gap-3 p-4">
+        <h3 class="card-title"><FileCode /> 导入洛雪自定义源 <span class="chip chip-muted">.js</span></h3>
+        <div class="input-icon-wrap">
+          <Link />
+          <input v-model="lxUrl" type="url" placeholder="脚本远程 URL（可选，支持后续一键更新）" class="input" />
         </div>
-        <textarea
-          v-model="lxCode"
-          rows="4"
-          placeholder="/* @name ... */"
-          class="w-full rounded-lg border border-slate-700 bg-slate-950 p-2.5 font-mono text-xs text-slate-200 placeholder-slate-600"
-        />
+        <div class="flex items-center gap-2 text-[11px] text-slate-500">
+          <span class="h-px flex-1 bg-white/[0.06]" /> 或 <span class="h-px flex-1 bg-white/[0.06]" />
+        </div>
+        <div class="relative">
+          <textarea
+            v-model="lxCode"
+            rows="4"
+            placeholder="粘贴脚本代码：/* @name ... */"
+            class="input resize-y font-mono text-xs"
+          />
+          <div class="absolute bottom-2 right-2 flex items-center gap-1.5">
+            <span v-if="lxFileName" class="chip chip-brand">
+              <FileCode /> {{ lxFileName }}
+              <button aria-label="清除" @click="(lxCode = ''), (lxFileName = '')"><X /></button>
+            </span>
+            <label class="btn btn-secondary btn-sm">
+              <Upload /> 选择文件
+              <input type="file" accept=".js" class="hidden" @change="onLxFileUpload" />
+            </label>
+          </div>
+        </div>
         <button
-          :disabled="importing"
-          class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+          :disabled="importing !== null || (!lxUrl.trim() && !lxCode.trim())"
+          class="btn btn-primary self-start"
           @click="importLx"
         >
-          {{ importing ? '导入中...' : '导入洛雪脚本' }}
+          <LoaderCircle v-if="importing === 'lx'" class="animate-spin" />
+          <PackagePlus v-else />
+          {{ importing === 'lx' ? '导入中...' : '导入洛雪脚本' }}
         </button>
       </div>
 
-      <!-- Alix Import -->
-      <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-4 flex flex-col justify-between space-y-3">
-        <div class="space-y-2">
-          <h3 class="font-medium text-white">导入 any-listen 扩展（.alix）</h3>
-          <p class="text-xs text-slate-400 leading-relaxed">
-            支持独立实现的 <code>any-listen</code> 扩展契约（<code>musicSearch</code> / <code>musicUrl</code>）。
-            首次安装带签名扩展时自动采用 <strong>TOFU 公钥固定</strong>，后续更新如发布者公钥变更将被拒绝。
-          </p>
-        </div>
+      <div class="card flex flex-col gap-3 p-4">
+        <h3 class="card-title"><Puzzle /> 导入 any-listen 扩展 <span class="chip chip-muted">.alix</span></h3>
+        <p class="section-hint">
+          支持独立实现的 <code class="text-slate-300">any-listen</code> 扩展契约（<code class="text-slate-300">musicSearch</code> / <code class="text-slate-300">musicUrl</code>）。
+          首次安装带签名扩展时自动 <strong class="text-slate-300">TOFU 公钥固定</strong>，后续更新若发布者公钥变更将被拒绝。
+        </p>
         <label
-          class="flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-slate-700 bg-slate-950/60 p-8 text-sm text-slate-400 hover:border-indigo-500 hover:text-indigo-300"
+          class="flex flex-1 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed p-6 text-sm transition"
+          :class="
+            dragOver
+              ? 'border-brand-400 bg-brand-500/10 text-brand-200'
+              : 'border-white/10 bg-slate-950/40 text-slate-400 hover:border-brand-500/50 hover:text-brand-300'
+          "
+          @dragover.prevent="dragOver = true"
+          @dragleave.prevent="dragOver = false"
+          @drop.prevent="onAlixDrop"
         >
-          <span>点击选择 .alix 文件上传</span>
-          <input type="file" accept=".alix,.tar" class="hidden" @change="onAlixUpload" />
+          <LoaderCircle v-if="importing === 'alix'" class="size-7 animate-spin text-brand-300" />
+          <Upload v-else class="size-7" />
+          <span>{{ importing === 'alix' ? '上传中...' : '拖拽 .alix 文件到这里，或点击选择' }}</span>
+          <input type="file" accept=".alix,.tar" class="hidden" :disabled="importing !== null" @change="onAlixPick" />
         </label>
       </div>
     </div>
 
-    <!-- Installed Sources List -->
+    <!-- Installed list -->
     <div class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <h3 class="text-sm font-medium text-slate-300">
-          已安装音源（{{ sources.length }}）— 按优先级从上到下自动故障切换
-        </h3>
-        <div v-if="sources.length > 0" class="flex items-center gap-2 text-xs">
-          <input
-            v-model="testKeyword"
-            type="text"
-            placeholder="检测关键词"
-            class="w-40 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200"
-          />
-          <button
-            :disabled="testingAll"
-            class="rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-            @click="testAllSources"
-          >
-            {{ testingAll ? '全量检测中...' : '一键检测全部音源' }}
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 class="card-title"><Package /> 已安装音源 <span class="chip chip-muted tabular-nums">{{ sources.length }}</span></h3>
+          <p class="mt-0.5 text-[11px] text-slate-500">
+            按优先级从上到下自动故障切换 · 启用 {{ enabledCount }} · 健康 {{ healthyCount }}
+          </p>
+        </div>
+        <div v-if="sources.length > 0" class="flex items-center gap-2">
+          <input v-model="testKeyword" type="text" placeholder="检测关键词" class="input w-36 py-1.5 text-xs" />
+          <button :disabled="testingAll" class="btn btn-success btn-sm py-1.5" @click="testAllSources">
+            <LoaderCircle v-if="testingAll" class="animate-spin" />
+            <FlaskConical v-else />
+            {{ testingAll ? '检测中...' : '一键检测全部' }}
           </button>
         </div>
       </div>
-      <div v-if="sources.length === 0" class="rounded-xl border border-slate-800 bg-slate-900/40 p-6 text-center text-sm text-slate-500">
-        暂无音源，请先导入至少一个洛雪脚本或 .alix 扩展。
+
+      <div v-if="sources.length === 0" class="card empty-state">
+        <div class="empty-state-icon"><Puzzle /></div>
+        <div>
+          <div class="font-medium text-white">暂无音源</div>
+          <p class="section-hint mt-1">请先在上方导入至少一个洛雪脚本或 .alix 扩展，才能取链播放。</p>
+        </div>
       </div>
 
-      <div
-        v-for="s in sources"
+      <article
+        v-for="(s, idx) in sources"
         :key="s.id"
-        class="rounded-xl border border-slate-800 bg-slate-900/80 p-4 space-y-2"
+        class="card space-y-3 p-4 transition"
+        :class="s.enabled ? '' : 'opacity-60'"
       >
-        <div class="flex flex-wrap items-start justify-between gap-2">
-          <div class="space-y-1">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="rounded bg-indigo-500/20 px-2 py-0.5 text-xs font-semibold uppercase text-indigo-300">
-                {{ s.type }}
-              </span>
-              <span class="font-semibold text-white">{{ s.name }}</span>
-              <span v-if="s.version" class="text-xs text-slate-400">v{{ s.version }}</span>
-              <span
-                class="rounded-full px-2 py-0.5 text-xs"
-                :class="{
-                  'bg-emerald-500/20 text-emerald-300': s.health === 'healthy',
-                  'bg-amber-500/20 text-amber-300': s.health === 'initializing',
-                  'bg-rose-500/20 text-rose-300': s.health === 'unhealthy',
-                  'bg-slate-700 text-slate-400': s.health === 'disabled',
-                }"
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="flex min-w-0 items-start gap-3">
+            <div class="flex flex-col items-center gap-0.5">
+              <button
+                class="btn-icon btn-icon-sm"
+                aria-label="提高优先级"
+                :disabled="idx === 0 || !!rowBusy[s.id]"
+                @click="changePriority(s, -10)"
               >
-                {{ s.health }}
-              </span>
-              <span v-if="s.circuitOpenUntil" class="rounded bg-rose-600/30 px-2 py-0.5 text-xs text-rose-200">
-                已熔断
-              </span>
-              <span v-if="s.type === 'alix'" class="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
-                {{ s.signed ? `已签名 (${s.pubkeyFingerprint?.slice(0, 12)}...)` : '未签名' }}
-              </span>
+                <ArrowUp />
+              </button>
+              <span class="font-mono text-[10px] tabular-nums text-slate-500" title="优先级（越小越优先）">{{ s.priority }}</span>
+              <button
+                class="btn-icon btn-icon-sm"
+                aria-label="降低优先级"
+                :disabled="idx === sources.length - 1 || !!rowBusy[s.id]"
+                @click="changePriority(s, 10)"
+              >
+                <ArrowDown />
+              </button>
             </div>
-            <p class="text-xs text-slate-400">
-              {{ s.description || '无描述' }} <span v-if="s.author">· 作者：{{ s.author }}</span> · 优先级：{{ s.priority }}
-              · 请求：{{ s.stats.requests }}（失败率 {{ Math.round(s.stats.failureRate * 100) }}%）
-            </p>
-            <div class="flex flex-wrap gap-1.5 pt-1">
-              <span
-                v-for="(cap, plat) in s.declaredSources"
-                :key="plat"
-                class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px]"
-                :class="platformStyle(String(plat)).badgeClass"
-              >
-                <span
-                  class="h-1.5 w-1.5 rounded-full"
-                  :style="{ backgroundColor: platformStyle(String(plat)).dot }"
-                />
-                {{ platformStyle(String(plat)).name }}: {{ cap.qualitys.join('/') || cap.actions.join(',') }}
-              </span>
+
+            <div class="min-w-0 space-y-1.5">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="chip chip-brand font-mono uppercase">{{ s.type }}</span>
+                <span class="font-semibold text-white">{{ s.name }}</span>
+                <span v-if="s.version" class="font-mono text-[11px] text-slate-500">v{{ s.version }}</span>
+                <span class="chip" :class="HEALTH_META[s.health].cls">
+                  <component :is="HEALTH_META[s.health].icon" :class="s.health === 'initializing' ? 'animate-spin' : ''" />
+                  {{ HEALTH_META[s.health].label }}
+                </span>
+                <span v-if="s.circuitOpenUntil" class="chip chip-err"><Zap /> 已熔断</span>
+                <span v-if="s.type === 'alix'" class="chip" :class="s.signed ? 'chip-ok' : 'chip-muted'" :title="s.pubkeyFingerprint ?? ''">
+                  <BadgeCheck v-if="s.signed" />
+                  {{ s.signed ? `已签名 ${s.pubkeyFingerprint?.slice(0, 8)}…` : '未签名' }}
+                </span>
+              </div>
+              <p class="text-xs text-slate-400">
+                {{ s.description || '无描述' }}<span v-if="s.author" class="text-slate-500"> · {{ s.author }}</span>
+              </p>
+              <p class="text-[11px] text-slate-500">
+                请求 <span class="tabular-nums text-slate-400">{{ s.stats.requests }}</span> · 失败率
+                <span class="tabular-nums" :class="failClass(s.stats.failureRate)">{{ Math.round(s.stats.failureRate * 100) }}%</span>
+              </p>
+              <div class="flex flex-wrap gap-1.5 pt-0.5">
+                <PlatformBadge v-for="(cap, plat) in s.declaredSources" :key="plat" :platform="String(plat)" size="xs">
+                  <span class="font-mono opacity-70">{{ cap.qualitys.join('/') || cap.actions.join(',') }}</span>
+                </PlatformBadge>
+              </div>
             </div>
           </div>
 
-          <div class="flex flex-wrap items-center gap-1.5 text-xs">
-            <button class="rounded bg-slate-800 px-2 py-1 hover:bg-slate-700" @click="changePriority(s, -10)">
-              ↑
-            </button>
-            <button class="rounded bg-slate-800 px-2 py-1 hover:bg-slate-700" @click="changePriority(s, 10)">
-              ↓
-            </button>
+          <div class="flex items-center gap-1">
             <button
-              class="rounded px-2.5 py-1"
-              :class="s.enabled ? 'bg-emerald-700/60 text-emerald-100' : 'bg-slate-800 text-slate-400'"
-              @click="toggleSource(s)"
+              class="btn btn-secondary btn-sm"
+              :disabled="!!rowBusy[s.id] || !s.enabled"
+              @click="testSource(s)"
             >
-              {{ s.enabled ? '已启用' : '已禁用' }}
+              <LoaderCircle v-if="rowBusy[s.id] === 'test'" class="animate-spin" />
+              <FlaskConical v-else />
+              测试取链
             </button>
-            <button
-              :disabled="testingId === s.id"
-              class="rounded bg-indigo-600/80 px-2.5 py-1 text-white hover:bg-indigo-500"
-              @click="testSource(s.id)"
-            >
-              {{ testingId === s.id ? '测试中...' : '测试取链' }}
-            </button>
-            <button class="rounded bg-slate-800 px-2.5 py-1 hover:bg-slate-700" @click="reloadSource(s.id)">
-              重载
+            <button class="btn-icon" data-tip="重启子进程" aria-label="重启子进程" :disabled="!!rowBusy[s.id]" @click="reloadSource(s)">
+              <RotateCw :class="rowBusy[s.id] === 'reload' ? 'animate-spin' : ''" />
             </button>
             <button
               v-if="s.sourceUrl"
-              class="rounded bg-slate-800 px-2.5 py-1 hover:bg-slate-700"
-              @click="updateFromUrl(s.id)"
+              class="btn-icon"
+              data-tip="从远程 URL 更新"
+              aria-label="从远程 URL 更新"
+              :disabled="!!rowBusy[s.id]"
+              @click="updateFromUrl(s)"
             >
-              更新
+              <LoaderCircle v-if="rowBusy[s.id] === 'update'" class="animate-spin" />
+              <CloudDownload v-else />
             </button>
             <button
-              class="rounded bg-rose-900/50 px-2.5 py-1 text-rose-200 hover:bg-rose-800/60"
-              @click="deleteSource(s.id)"
+              class="btn-icon hover:bg-rose-500/10 hover:text-rose-400"
+              data-tip="删除音源"
+              aria-label="删除音源"
+              :disabled="!!rowBusy[s.id]"
+              @click="deleteSource(s)"
             >
-              删除
+              <Trash />
             </button>
+            <span class="mx-1 h-5 w-px bg-white/[0.08]" />
+            <ToggleSwitch
+              :model-value="s.enabled"
+              :disabled="rowBusy[s.id] === 'toggle'"
+              :label="s.enabled ? '停用音源' : '启用音源'"
+              size="sm"
+              @update:model-value="toggleSource(s)"
+            />
           </div>
         </div>
 
-        <div v-if="s.lastError" class="rounded bg-rose-950/60 px-2.5 py-1.5 text-xs text-rose-300">
-          错误：{{ s.lastError }}
+        <div v-if="s.lastError" class="flex items-start gap-2 rounded-lg border border-rose-500/20 bg-rose-500/[0.07] px-3 py-2 text-xs text-rose-300">
+          <CircleExclamationPoint class="mt-px size-3.5 shrink-0" />
+          <span class="break-all">{{ s.lastError }}</span>
         </div>
-        <div v-if="testReports[s.id]" class="rounded bg-slate-950 px-3 py-2 text-xs space-y-1.5">
+
+        <div v-if="testReports[s.id]" class="card-inset space-y-2 px-3 py-2.5 text-xs">
           <div class="flex items-center justify-between text-slate-400">
-            <span>
-              检测结果：{{ testReports[s.id].passedPlatforms }}/{{ testReports[s.id].totalPlatforms }} 平台可用（已验证音频直链可达）
+            <span class="flex items-center gap-1.5">
+              <CircleCheck v-if="testReports[s.id].ok" class="size-3.5 text-emerald-400" />
+              <CircleX v-else class="size-3.5 text-rose-400" />
+              {{ testReports[s.id].passedPlatforms }}/{{ testReports[s.id].totalPlatforms }} 平台可用（已验证音频直链可达）
             </span>
-            <span>{{ new Date(testReports[s.id].testedAt).toLocaleTimeString() }}</span>
+            <span class="flex items-center gap-2 text-slate-500">
+              {{ new Date(testReports[s.id].testedAt).toLocaleTimeString() }}
+              <button class="hover:text-slate-200" aria-label="关闭检测结果" @click="delete testReports[s.id]"><X class="size-3.5" /></button>
+            </span>
           </div>
           <div class="flex flex-wrap gap-1.5">
             <span
               v-for="p in testReports[s.id].platforms"
               :key="p.platform"
-              class="rounded px-2 py-0.5 text-[11px]"
-              :class="p.ok ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'"
+              class="chip"
+              :class="p.ok ? 'chip-ok' : 'chip-err'"
               :title="p.error || `${p.trackTitle ?? ''} HTTP ${p.httpStatus ?? '-'}`"
             >
-              {{ platformStyle(p.platform).name }} {{ p.ok ? `✓ ${p.latencyMs}ms (${p.quality})` : `✗ ${p.error}` }}
+              <CircleCheck v-if="p.ok" />
+              <CircleX v-else />
+              {{ platformStyle(p.platform).name }}
+              <span class="font-mono opacity-80">{{ p.ok ? `${p.latencyMs}ms · ${p.quality}` : p.error }}</span>
             </span>
           </div>
         </div>
-        <div v-if="s.updateAlert" class="rounded bg-indigo-950/60 px-2.5 py-1.5 text-xs text-indigo-200">
-          脚本更新提示：{{ s.updateAlert.log }}
+
+        <div v-if="s.updateAlert" class="flex items-start gap-2 rounded-lg border border-brand-500/20 bg-brand-500/[0.08] px-3 py-2 text-xs text-brand-200">
+          <Megaphone class="mt-px size-3.5 shrink-0" />
+          <span class="min-w-0 flex-1 whitespace-pre-line">{{ s.updateAlert.log }}</span>
+          <button v-if="s.sourceUrl" class="btn btn-secondary btn-sm shrink-0" :disabled="!!rowBusy[s.id]" @click="updateFromUrl(s)">
+            <RefreshCw /> 立即更新
+          </button>
         </div>
-      </div>
+      </article>
     </div>
   </div>
 </template>

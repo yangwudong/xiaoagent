@@ -1,12 +1,31 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
+import {
+  Download,
+  FileUp,
+  History,
+  ListMusic,
+  LoaderCircle,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Speaker,
+  Star,
+  Trash,
+} from '@lucide/vue';
 import type {
   DeviceWithPlayer,
   PlayHistoryRecord,
   PlaylistDetail,
   PlaylistSummary,
+  TrackCandidate,
 } from '@xiaoagent/shared';
-import { api, platformStyle } from '../api';
+import { api, formatMs } from '../api';
+import { confirmDialog } from '../confirm';
+import { formatAgo, loadPref, savePref } from '../ui';
+import CoverArt from './ui/CoverArt.vue';
+import PlatformBadge from './ui/PlatformBadge.vue';
 
 const props = defineProps<{
   devices: DeviceWithPlayer[];
@@ -16,38 +35,57 @@ const props = defineProps<{
 const emit = defineEmits<{
   notify: [msg: string, isError?: boolean];
   refresh: [];
+  goto: [tab: 'search'];
 }>();
 
 const selectedId = ref('favorites');
 const detail = ref<PlaylistDetail | null>(null);
+const loadingDetail = ref(false);
 const history = ref<PlayHistoryRecord[]>([]);
+const loadingHistory = ref(false);
 const newName = ref('');
-const targetDeviceId = ref('');
+const targetDeviceId = ref(loadPref<string>('playlists.device', ''));
+const playingAll = ref(false);
+const playingKey = ref<string | null>(null);
 
 watch(
   () => props.devices,
   (list) => {
-    if (!targetDeviceId.value && list.length > 0) targetDeviceId.value = list[0].id;
+    if (list.length > 0 && !list.some((d) => d.id === targetDeviceId.value)) {
+      targetDeviceId.value = (list.find((d) => d.player.online) ?? list[0]).id;
+    }
   },
   { immediate: true }
+);
+watch(targetDeviceId, (v) => savePref('playlists.device', v));
+
+const targetDevice = computed(() => props.devices.find((d) => d.id === targetDeviceId.value));
+const totalDurationMs = computed(
+  () => (detail.value?.tracks ?? []).reduce((acc, t) => acc + (t.track.durationSec ?? 0), 0) * 1000
 );
 
 async function loadDetail(id: string) {
   selectedId.value = id;
+  loadingDetail.value = true;
   try {
     const res = await api<{ playlist: PlaylistDetail }>(`/api/playlists/${id}`);
     detail.value = res.playlist;
   } catch {
     detail.value = null;
+  } finally {
+    loadingDetail.value = false;
   }
 }
 
 async function loadHistory() {
+  loadingHistory.value = true;
   try {
     const res = await api<{ history: PlayHistoryRecord[] }>('/api/history');
     history.value = res.history;
   } catch {
     // ignore
+  } finally {
+    loadingHistory.value = false;
   }
 }
 
@@ -55,6 +93,18 @@ onMounted(() => {
   void loadDetail(selectedId.value);
   void loadHistory();
 });
+
+function requireDevice(): boolean {
+  if (!targetDeviceId.value) {
+    emit('notify', '请先添加音箱', true);
+    return false;
+  }
+  if (targetDevice.value && !targetDevice.value.player.online) {
+    emit('notify', `音箱「${targetDevice.value.name}」当前离线`, true);
+    return false;
+  }
+  return true;
+}
 
 async function createPlaylist() {
   if (!newName.value.trim()) return;
@@ -64,6 +114,7 @@ async function createPlaylist() {
       body: JSON.stringify({ name: newName.value.trim() }),
     });
     newName.value = '';
+    emit('notify', `已创建歌单：${res.playlist.name}`);
     emit('refresh');
     await loadDetail(res.playlist.id);
   } catch (e) {
@@ -71,10 +122,17 @@ async function createPlaylist() {
   }
 }
 
-async function deletePlaylist(id: string) {
-  if (!confirm('删除此歌单？')) return;
+async function deletePlaylist(p: PlaylistDetail) {
+  const ok = await confirmDialog({
+    title: `删除歌单「${p.name}」？`,
+    message: `歌单内的 ${p.tracks.length} 首歌曲记录将一并删除，此操作不可撤销。`,
+    confirmText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
   try {
-    await api(`/api/playlists/${id}`, { method: 'DELETE' });
+    await api(`/api/playlists/${p.id}`, { method: 'DELETE' });
+    emit('notify', '歌单已删除');
     emit('refresh');
     await loadDetail('favorites');
   } catch (e) {
@@ -83,15 +141,31 @@ async function deletePlaylist(id: string) {
 }
 
 async function playPlaylist(id: string) {
-  if (!targetDeviceId.value) {
-    emit('notify', '请先选择音箱', true);
-    return;
-  }
+  if (!requireDevice()) return;
+  playingAll.value = true;
   try {
     await api(`/api/playlists/${id}/play/${targetDeviceId.value}`, { method: 'POST' });
-    emit('notify', '已开始播放歌单');
+    emit('notify', `「${targetDevice.value?.name ?? '音箱'}」开始播放歌单`);
   } catch (e) {
     emit('notify', (e as Error).message, true);
+  } finally {
+    playingAll.value = false;
+  }
+}
+
+async function playTrack(track: TrackCandidate, key: string) {
+  if (!requireDevice()) return;
+  playingKey.value = key;
+  try {
+    await api(`/api/devices/${targetDeviceId.value}/play`, {
+      method: 'POST',
+      body: JSON.stringify({ track }),
+    });
+    emit('notify', `开始播放：${track.title} - ${track.artist}`);
+  } catch (e) {
+    emit('notify', (e as Error).message, true);
+  } finally {
+    if (playingKey.value === key) playingKey.value = null;
   }
 }
 
@@ -99,8 +173,8 @@ async function removeTrack(itemId: string) {
   if (!detail.value) return;
   try {
     await api(`/api/playlists/${detail.value.id}/tracks/${itemId}`, { method: 'DELETE' });
+    detail.value.tracks = detail.value.tracks.filter((t) => t.itemId !== itemId);
     emit('refresh');
-    await loadDetail(detail.value.id);
   } catch (e) {
     emit('notify', (e as Error).message, true);
   }
@@ -143,116 +217,178 @@ async function importPlaylist(ev: Event) {
 </script>
 
 <template>
-  <div class="grid gap-6 lg:grid-cols-3">
-    <!-- Sidebar: Playlists -->
-    <div class="space-y-4">
+  <div class="grid gap-5 lg:grid-cols-[17rem_1fr]">
+    <!-- Sidebar -->
+    <aside class="space-y-3">
       <form class="flex gap-2" @submit.prevent="createPlaylist">
-        <input
-          v-model="newName"
-          type="text"
-          placeholder="新建歌单名称"
-          class="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-white"
-        />
-        <button class="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm text-white hover:bg-indigo-500">
-          创建
+        <input v-model="newName" type="text" placeholder="新建歌单名称" class="input" />
+        <button class="btn btn-primary shrink-0 px-2.5" :disabled="!newName.trim()" aria-label="创建歌单">
+          <Plus />
         </button>
       </form>
 
-      <label class="block cursor-pointer rounded-lg border border-dashed border-slate-700 px-3 py-2 text-center text-xs text-slate-400 hover:border-indigo-500 hover:text-indigo-300">
-        导入歌单 JSON
-        <input type="file" accept=".json" class="hidden" @change="importPlaylist" />
-      </label>
-
-      <ul class="divide-y divide-slate-800 rounded-xl border border-slate-800 bg-slate-900/70">
-        <li
+      <nav class="card overflow-hidden p-1.5">
+        <button
           v-for="p in playlists"
           :key="p.id"
-          class="flex items-center justify-between px-3.5 py-2.5 text-sm cursor-pointer"
-          :class="selectedId === p.id ? 'bg-indigo-500/20 text-white' : 'text-slate-300 hover:bg-slate-800/50'"
+          class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition"
+          :class="selectedId === p.id ? 'bg-brand-500/15 text-white' : 'text-slate-300 hover:bg-white/[0.04]'"
           @click="loadDetail(p.id)"
         >
-          <span class="truncate">{{ p.isFavorites ? '★ ' : '' }}{{ p.name }}</span>
-          <span class="text-xs text-slate-500">{{ p.trackCount }} 首</span>
-        </li>
-      </ul>
-    </div>
+          <span
+            class="flex size-7 shrink-0 items-center justify-center rounded-md"
+            :class="p.isFavorites ? 'bg-pink-500/15 text-pink-400' : selectedId === p.id ? 'bg-brand-500/20 text-brand-300' : 'bg-slate-800/70 text-slate-500'"
+          >
+            <Star v-if="p.isFavorites" class="size-3.5 fill-current" />
+            <ListMusic v-else class="size-3.5" />
+          </span>
+          <span class="min-w-0 flex-1 truncate">{{ p.name }}</span>
+          <span class="font-mono text-[11px] tabular-nums text-slate-500">{{ p.trackCount }}</span>
+        </button>
+        <label class="mt-1 flex w-full cursor-pointer items-center gap-2.5 rounded-lg border-t border-white/[0.04] px-2.5 py-2 text-xs text-slate-500 transition hover:bg-white/[0.04] hover:text-slate-200">
+          <span class="flex size-7 items-center justify-center"><FileUp class="size-3.5" /></span>
+          导入歌单 JSON
+          <input type="file" accept=".json" class="hidden" @change="importPlaylist" />
+        </label>
+      </nav>
+    </aside>
 
-    <!-- Main: Selected Playlist + History -->
-    <div class="lg:col-span-2 space-y-6">
-      <div v-if="detail" class="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h3 class="text-lg font-semibold text-white">{{ detail.name }}（{{ detail.tracks.length }}）</h3>
-          <div class="flex flex-wrap items-center gap-2 text-xs">
-            <select
-              v-model="targetDeviceId"
-              class="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-200"
-            >
-              <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.name }}</option>
-            </select>
-            <button
-              class="rounded-lg bg-emerald-600 px-3 py-1.5 text-white hover:bg-emerald-500"
-              @click="playPlaylist(detail.id)"
-            >
-              播放歌单
-            </button>
-            <button class="rounded-lg bg-slate-800 px-3 py-1.5 hover:bg-slate-700" @click="exportPlaylist">
-              导出 JSON
-            </button>
-            <button
-              v-if="!detail.isFavorites"
-              class="rounded-lg bg-rose-900/50 px-3 py-1.5 text-rose-200 hover:bg-rose-800/60"
-              @click="deletePlaylist(detail.id)"
-            >
-              删除
-            </button>
-          </div>
+    <!-- Main -->
+    <div class="min-w-0 space-y-5">
+      <section class="card overflow-hidden">
+        <div v-if="loadingDetail && !detail" class="space-y-3 p-5">
+          <div class="skeleton h-6 w-40" />
+          <div v-for="i in 4" :key="i" class="skeleton h-10" />
         </div>
 
-        <ul v-if="detail.tracks.length > 0" class="divide-y divide-slate-800/70 text-sm">
-          <li
-            v-for="(t, i) in detail.tracks"
-            :key="t.itemId"
-            class="flex items-center justify-between gap-2 py-2"
-          >
-            <div class="min-w-0">
-              <span class="mr-2 text-xs text-slate-500">{{ i + 1 }}.</span>
-              <span class="text-white">{{ t.track.title }}</span>
-              <span class="text-xs text-slate-400"> - {{ t.track.artist }}</span>
-              <span
-                class="ml-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
-                :class="platformStyle(t.track.platform).badgeClass"
+        <template v-else-if="detail">
+          <!-- Playlist hero -->
+          <div class="flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.05] bg-linear-to-br from-brand-500/10 via-transparent to-accent-500/5 p-5">
+            <div class="flex items-center gap-4">
+              <div
+                class="flex size-16 items-center justify-center rounded-2xl shadow-lg"
+                :class="detail.isFavorites ? 'bg-linear-to-br from-pink-500 to-rose-600 shadow-pink-500/25' : 'bg-linear-to-br from-brand-500 to-accent-500 shadow-brand-500/25'"
               >
-                <span
-                  class="h-1.5 w-1.5 rounded-full"
-                  :style="{ backgroundColor: platformStyle(t.track.platform).dot }"
-                />
-                {{ platformStyle(t.track.platform).name }}
-              </span>
+                <Star v-if="detail.isFavorites" class="size-7 fill-white text-white" />
+                <ListMusic v-else class="size-7 text-white" />
+              </div>
+              <div>
+                <div class="text-[11px] uppercase tracking-wider text-slate-500">{{ detail.isFavorites ? '我的收藏' : '歌单' }}</div>
+                <h3 class="text-xl font-bold text-white">{{ detail.name }}</h3>
+                <div class="mt-0.5 text-xs text-slate-400">
+                  {{ detail.tracks.length }} 首<span v-if="totalDurationMs > 0"> · 约 {{ Math.round(totalDurationMs / 60000) }} 分钟</span>
+                </div>
+              </div>
             </div>
-            <button class="text-xs text-slate-500 hover:text-rose-400" @click="removeTrack(t.itemId)">
-              移除
-            </button>
-          </li>
-        </ul>
-        <p v-else class="py-4 text-center text-sm text-slate-500">歌单为空，可从搜索页或播放器添加歌曲。</p>
-      </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <label class="flex items-center gap-1.5 text-xs text-slate-500">
+                <Speaker class="size-3.5" />
+                <select v-model="targetDeviceId" class="select py-1.5 text-xs" :disabled="devices.length === 0">
+                  <option v-if="devices.length === 0" value="">（暂无音箱）</option>
+                  <option v-for="d in devices" :key="d.id" :value="d.id">
+                    {{ d.player.online ? '●' : '○' }} {{ d.name }}
+                  </option>
+                </select>
+              </label>
+              <button
+                class="btn btn-primary"
+                :disabled="detail.tracks.length === 0 || playingAll"
+                @click="playPlaylist(detail.id)"
+              >
+                <LoaderCircle v-if="playingAll" class="animate-spin" />
+                <Play v-else class="fill-current" />
+                播放全部
+              </button>
+              <button class="btn-icon" data-tip="导出 JSON" aria-label="导出 JSON" @click="exportPlaylist">
+                <Download />
+              </button>
+              <button
+                v-if="!detail.isFavorites"
+                class="btn-icon hover:bg-rose-500/10 hover:text-rose-400"
+                data-tip="删除歌单"
+                aria-label="删除歌单"
+                @click="deletePlaylist(detail)"
+              >
+                <Trash />
+              </button>
+            </div>
+          </div>
+
+          <ul v-if="detail.tracks.length > 0" class="max-h-[32rem] divide-y divide-white/[0.04] overflow-y-auto">
+            <li
+              v-for="(t, i) in detail.tracks"
+              :key="t.itemId"
+              class="group flex cursor-pointer select-none items-center gap-3 px-4 py-2 transition hover:bg-brand-500/[0.06]"
+              @dblclick="playTrack(t.track, t.itemId)"
+            >
+              <span class="flex w-6 shrink-0 justify-center font-mono text-xs text-slate-500">
+                <LoaderCircle v-if="playingKey === t.itemId" class="size-4 animate-spin text-brand-300" />
+                <template v-else>
+                  <span class="group-hover:hidden">{{ i + 1 }}</span>
+                  <button class="hidden text-brand-300 group-hover:inline" aria-label="播放" @click.stop="playTrack(t.track, t.itemId)">
+                    <Play class="size-4 fill-current" />
+                  </button>
+                </template>
+              </span>
+              <CoverArt :src="t.track.picUrl" size="size-9" />
+              <div class="min-w-0 flex-1">
+                <div class="truncate text-sm text-slate-100">{{ t.track.title }}</div>
+                <div class="truncate text-xs text-slate-500">{{ t.track.artist || '未知歌手' }}<span v-if="t.track.album"> · {{ t.track.album }}</span></div>
+              </div>
+              <PlatformBadge :platform="t.track.platform" size="xs" class="hidden sm:inline-flex" />
+              <span class="hidden w-10 text-right font-mono text-[11px] tabular-nums text-slate-500 sm:block">
+                {{ formatMs((t.track.durationSec ?? 0) * 1000) }}
+              </span>
+              <button
+                class="btn-icon btn-icon-sm opacity-0 hover:text-rose-400 group-hover:opacity-100 focus:opacity-100"
+                aria-label="从歌单移除"
+                @click.stop="removeTrack(t.itemId)"
+              >
+                <Trash />
+              </button>
+            </li>
+          </ul>
+          <div v-else class="empty-state">
+            <div class="empty-state-icon"><ListMusic /></div>
+            <p class="section-hint">歌单还是空的，去搜索页把喜欢的歌加进来吧</p>
+            <button class="btn btn-secondary btn-sm" @click="emit('goto', 'search')"><Search /> 去搜歌</button>
+          </div>
+        </template>
+      </section>
 
       <!-- Play history -->
-      <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2">
-        <div class="flex items-center justify-between">
-          <h3 class="text-sm font-medium text-slate-300">最近播放历史</h3>
-          <button class="text-xs text-indigo-400 hover:underline" @click="loadHistory">刷新</button>
+      <section class="card p-4">
+        <div class="mb-2 flex items-center justify-between">
+          <h3 class="card-title"><History /> 最近播放</h3>
+          <button class="btn-icon btn-icon-sm" data-tip="刷新" aria-label="刷新播放历史" :disabled="loadingHistory" @click="loadHistory">
+            <RefreshCw :class="loadingHistory ? 'animate-spin' : ''" />
+          </button>
         </div>
-        <ul class="max-h-56 divide-y divide-slate-800/60 overflow-y-auto text-xs">
-          <li v-for="h in history" :key="h.id" class="flex items-center justify-between py-1.5 text-slate-300">
-            <span class="truncate">
-              <span class="text-slate-500">[{{ h.deviceName }}]</span>
-              {{ h.track.title }} - {{ h.track.artist }}
+        <p v-if="history.length === 0" class="py-4 text-center text-xs text-slate-500">暂无播放记录</p>
+        <ul v-else class="max-h-64 divide-y divide-white/[0.04] overflow-y-auto">
+          <li
+            v-for="h in history"
+            :key="h.id"
+            class="group flex items-center gap-3 py-1.5 text-xs"
+          >
+            <span class="chip chip-muted shrink-0"><Speaker />{{ h.deviceName }}</span>
+            <span class="min-w-0 flex-1 truncate text-slate-300">
+              {{ h.track.title }} <span class="text-slate-500">· {{ h.track.artist }}</span>
             </span>
-            <span class="shrink-0 text-slate-500">{{ new Date(h.playedAt).toLocaleTimeString() }}</span>
+            <button
+              class="btn-icon btn-icon-sm opacity-0 group-hover:opacity-100 focus:opacity-100"
+              aria-label="再次播放"
+              @click="playTrack(h.track, h.id)"
+            >
+              <LoaderCircle v-if="playingKey === h.id" class="animate-spin" />
+              <Play v-else class="fill-current" />
+            </button>
+            <span class="w-16 shrink-0 text-right text-[11px] text-slate-500" :title="new Date(h.playedAt).toLocaleString()">
+              {{ formatAgo(h.playedAt) }}
+            </span>
           </li>
         </ul>
-      </div>
+      </section>
     </div>
   </div>
 </template>
