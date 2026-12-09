@@ -43,12 +43,31 @@ export interface ResolveOptions {
   excludeSourceIds?: Set<string>;
 }
 
+/** ADR-009 M2: local library searcher (platform `local`). */
+export type LocalSearcher = (query: string, mode: 'song' | 'artist', limit: number) => TrackCandidate[];
+
+/** Score bonus for local results when 「本地优先」 is on (ADR-009 M2). */
+const LOCAL_FIRST_BONUS = 25;
+
 export class MusicResolver {
+  private localSearcher: LocalSearcher | null = null;
+
   constructor(
     private readonly db: AppDatabase,
     private readonly sourceHost: SourceHost,
     private readonly circuitBreaker: CircuitBreakerManager
   ) {}
+
+  setLocalSearcher(fn: LocalSearcher | null): void {
+    this.localSearcher = fn;
+  }
+
+  private rank(collected: TrackCandidate[], query: string, mode: 'song' | 'artist'): ScoredCandidate[] {
+    const ranked = scoreAndRankCandidates(collected, query, mode);
+    if (!this.db.getSettings().localFirst) return ranked;
+    for (const r of ranked) if (r.track.platform === 'local') r.score += LOCAL_FIRST_BONUS;
+    return ranked.sort((a, b) => b.score - a.score);
+  }
 
   /**
    * Concurrent search across enabled builtin platforms + any-listen musicSearch extensions.
@@ -74,17 +93,32 @@ export class MusicResolver {
       ? 1
       : Math.min(3, Math.max(1, enabledPlatforms.length));
 
+    // ADR-009 M2: local library first (synchronous, in-memory).
+    const local = this.localSearcher?.(query, mode, limit) ?? [];
+    if (local.length && earlyReturn && mode === 'song' && settings.localFirst) {
+      // A local file whose core title (and artist, when spoken) matches exactly wins without waiting.
+      const exact = local.filter((t) => {
+        const core = normalizeText(stripBrackets(t.title));
+        if (core !== parsedQuery.titleHint && core !== parsedQuery.normalized) return false;
+        if (!parsedQuery.artistHint || core === parsedQuery.normalized) return true;
+        const a = normalizeText(t.artist);
+        return a.includes(parsedQuery.artistHint) || parsedQuery.artistHint.includes(a);
+      });
+      if (exact.length) return this.rank(exact, query, mode);
+    }
+    collected.push(...local);
+
     return new Promise<ScoredCandidate[]>((resolve) => {
       let settled = false;
       let remaining = enabledPlatforms.length + 1; // +1 for alix extensions
-      let receivedNonEmpty = 0;
+      let receivedNonEmpty = local.length ? 1 : 0;
 
       const finish = () => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         controller.abort();
-        resolve(fillMissingCovers(scoreAndRankCandidates(collected, query, mode)));
+        resolve(fillMissingCovers(this.rank(collected, query, mode)));
       };
 
       const timer = setTimeout(finish, budgetMs);
@@ -95,7 +129,7 @@ export class MusicResolver {
           receivedNonEmpty += 1;
           collected.push(...items);
           if (earlyReturn && mode === 'song' && receivedNonEmpty >= minBatchesForEarlyReturn) {
-            const ranked = scoreAndRankCandidates(collected, query, mode);
+            const ranked = this.rank(collected, query, mode);
             const threshold = parsedQuery.artistHint ? 105 : 100;
             if (isHighConfidenceMatch(ranked[0]) && ranked[0].score >= threshold) {
               finish();
@@ -465,12 +499,15 @@ export class MusicResolver {
       earlyReturnOnHighConfidence: false,
       limitPerPlatform: 12,
     });
-    return selectArtistQueueTracks(
+    const picked = selectArtistQueueTracks(
       results.map((r) => r.track),
       artist,
       excludeTitle,
       limit
     );
+    if (!this.db.getSettings().localFirst) return picked;
+    // 本地优先: the artist's local songs lead the queue (stable order otherwise).
+    return [...picked.filter((t) => t.platform === 'local'), ...picked.filter((t) => t.platform !== 'local')];
   }
 
   invalidateCachedUrl(sourceId: string, platform: string, trackId: string, quality: Quality): void {

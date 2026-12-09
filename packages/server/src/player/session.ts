@@ -15,12 +15,16 @@ import type { StreamProxy } from '../stream/proxy.js';
 import { AiConversation } from '../ai/conversation.js';
 import type { AiConfig } from '../ai/huajuan.js';
 import {
+  parseAudioRequest,
   parseVoiceUtterance,
   parseXiaoaiInstruction,
   shouldPreMuteOnPartial,
+  type AudioRequest,
 } from '../voice/parser.js';
+import type { AudioLibrary } from '../media/audio-library.js';
 import {
   createInitialPlayerState,
+  isAudioItem,
   reducePlayer,
   toPlayerSnapshot,
   type PlayerEffect,
@@ -33,6 +37,20 @@ const WATCHDOG_INTERVAL_MS = 30_000;
 const LIVE_PROGRESS_SYNC_MS = 5_000;
 const PREEMPTED_TIMEOUT_MS = 10_000;
 const PROTECTION_MAX_MS = 15_000;
+const AUDIO_PROGRESS_SAVE_MS = 15_000;
+
+/**
+ * ADR-009/010: tracks that are not resolved through 音源 scripts — local songs (`local`),
+ * 有声 episodes (`audio`) and podcast episodes (`podcast`).
+ */
+export interface DirectMedia {
+  /** Local file to serve, or a remote URL (podcast enclosure) to proxy. */
+  resolve(track: TrackCandidate): { kind: 'file'; path: string } | { kind: 'url'; url: string } | null;
+  /** Human reason when `resolve` returned null (e.g. NAS2 offline). */
+  unavailableReason(track: TrackCandidate): string;
+}
+
+export const DIRECT_PLATFORMS = new Set(['local', 'audio', 'podcast']);
 
 export interface SessionDeps {
   db: AppDatabase;
@@ -43,6 +61,9 @@ export interface SessionDeps {
   hasWebSubscribers?: () => boolean;
   /** ADR-007/008: current AI chat config (null = feature off; 「请…」 passes through to XiaoAi). Read live. */
   ai?: () => AiConfig | null;
+  /** ADR-009/010: local songs, 有声 episodes and podcasts. */
+  directMedia?: DirectMedia;
+  audio?: AudioLibrary;
   log?: (m: string) => void;
   onPlayerUpdate: (deviceId: string, snapshot: PlayerSnapshot) => void;
   onVoiceLog: (log: VoiceLogRecord) => void;
@@ -80,6 +101,8 @@ export class SpeakerSession {
   private aiDialogId: string | null = null;
   /** True while 花卷 is talking: play_status events are TTS playback, not music (ADR-007). */
   private aiSpeaking = false;
+  private audioSaveTimer: NodeJS.Timeout | null = null;
+  private sleepTimer: NodeJS.Timeout | null = null;
 
   constructor(
     private device: DeviceRow,
@@ -156,6 +179,10 @@ export class SpeakerSession {
     for (const unsub of this.unsubscribers) unsub();
     this.unsubscribers = [];
     this.clearTimers();
+    if (this.audioSaveTimer) clearInterval(this.audioSaveTimer);
+    if (this.sleepTimer) clearTimeout(this.sleepTimer);
+    this.audioSaveTimer = null;
+    this.sleepTimer = null;
   }
 
   private clearTimers(): void {
@@ -222,11 +249,13 @@ export class SpeakerSession {
   }
 
   private async dispatch(event: PlayerEvent): Promise<void> {
-    const prevPhase = this.state.phase;
+    const prevState = this.state;
+    const prevPhase = prevState.phase;
     const { state: next, effects } = reducePlayer(this.state, event);
     this.state = next;
 
     this.syncTimers(prevPhase, next);
+    this.syncAudioProgress(prevState, next, event);
     this.deps.onPlayerUpdate(this.device.id, this.getSnapshot());
 
     for (const eff of effects) {
@@ -360,6 +389,85 @@ export class SpeakerSession {
     }
   }
 
+  // ---- ADR-010: audio progress + sleep timer ----
+
+  /** Current position estimate of the playing item (ms). */
+  private livePositionMs(st: PlayerState = this.state): number {
+    if (st.phase === 'playing' && st.positionUpdatedAt > 0) {
+      return st.positionMs + Math.max(0, Date.now() - st.positionUpdatedAt);
+    }
+    return st.positionMs;
+  }
+
+  private saveAudioProgress(st: PlayerState, opts: { completed?: boolean; positionMs?: number } = {}): void {
+    const audio = this.deps.audio;
+    const item = st.queue[st.currentIndex];
+    if (!audio || !isAudioItem(item)) return;
+    const meta = item!.track.rawMeta as { albumId?: string; episodeIndex?: number };
+    if (!meta.albumId || typeof meta.episodeIndex !== 'number') return;
+    audio.saveProgress(meta.albumId, this.device.id, meta.episodeIndex, opts.positionMs ?? this.livePositionMs(st), Boolean(opts.completed));
+  }
+
+  private syncAudioProgress(prev: PlayerState, next: PlayerState, event: PlayerEvent): void {
+    const prevPhase = prev.phase;
+    const prevItem = prev.queue[prev.currentIndex];
+    // The last episode of an album ended naturally → mark the album finished.
+    if (
+      prevPhase === 'playing' &&
+      isAudioItem(prevItem) &&
+      next.phase === 'idle' &&
+      !next.activeControl &&
+      (event.type === 'PLAY_STATUS_EVENT' || event.type === 'WATCHDOG_STATUS')
+    ) {
+      this.saveAudioProgress(prev, { completed: true, positionMs: prev.durationMs });
+    }
+    // Leaving an audio episode mid-way (user picked a song / said 停止): keep its position.
+    if (
+      prevPhase === 'playing' &&
+      isAudioItem(prevItem) &&
+      ((event.type === 'LOAD_QUEUE' && prev.queue !== next.queue) || event.type === 'USER_STOP')
+    ) {
+      this.saveAudioProgress(prev);
+    }
+    const item = next.queue[next.currentIndex];
+    const audio = isAudioItem(item);
+    if (!audio) {
+      if (this.audioSaveTimer) clearInterval(this.audioSaveTimer);
+      this.audioSaveTimer = null;
+      return;
+    }
+    if (next.phase === 'playing') {
+      if (prevPhase === 'loading') this.saveAudioProgress(next, { positionMs: next.positionMs });
+      if (!this.audioSaveTimer) {
+        this.audioSaveTimer = setInterval(() => {
+          if (this.state.phase === 'playing') this.saveAudioProgress(this.state);
+        }, AUDIO_PROGRESS_SAVE_MS);
+        this.audioSaveTimer.unref?.();
+      }
+    } else {
+      if (this.audioSaveTimer) clearInterval(this.audioSaveTimer);
+      this.audioSaveTimer = null;
+      if (prevPhase === 'playing' && (next.phase === 'paused' || next.phase === 'preempted')) this.saveAudioProgress(next);
+    }
+  }
+
+  async setSleepTimer(minutes: number | null): Promise<number | null> {
+    if (this.sleepTimer) clearTimeout(this.sleepTimer);
+    this.sleepTimer = null;
+    const at = minutes && minutes > 0 ? Date.now() + minutes * 60_000 : null;
+    await this.enqueue(() => this.dispatch({ type: 'SET_SLEEP', at }));
+    if (at) {
+      this.sleepTimer = setTimeout(() => {
+        this.sleepTimer = null;
+        void this.enqueue(async () => {
+          this.saveAudioProgress(this.state);
+          await this.dispatch({ type: 'SLEEP_FIRE', now: Date.now() });
+        });
+      }, at - Date.now());
+    }
+    return at;
+  }
+
   private async runEffect(eff: PlayerEffect): Promise<void> {
     const { adapter, resolver, streamProxy, db } = this.deps;
 
@@ -428,6 +536,7 @@ export class SpeakerSession {
         }
         const nextItem = this.state.queue[eff.index];
         if (!nextItem) break;
+        if (DIRECT_PLATFORMS.has(String(nextItem.track.platform))) break; // nothing to resolve
         // ADR-003 §4.3: prefetch next track at 50% progress or <60s remaining
         const dur = this.state.durationMs;
         const delayMs =
@@ -471,6 +580,12 @@ export class SpeakerSession {
           }
         } else {
           this.failedSourcesForItem.delete(currentItem.queueId);
+        }
+
+        // ADR-009/010: local songs, 有声 episodes and podcasts bypass 音源 scripts.
+        if (DIRECT_PLATFORMS.has(String(currentItem.track.platform)) && this.deps.directMedia) {
+          await this.pushDirect(currentItem, eff.epoch, eff.audioId);
+          break;
         }
 
         try {
@@ -540,6 +655,129 @@ export class SpeakerSession {
         break;
       }
     }
+  }
+
+  private async pushDirect(item: QueueItem, epoch: number, audioId: string): Promise<void> {
+    const { adapter, streamProxy, db } = this.deps;
+    const dm = this.deps.directMedia!;
+    try {
+      const t0 = Date.now();
+      const target = dm.resolve(item.track);
+      if (!target) throw new Error(dm.unavailableReason(item.track));
+      const rec =
+        target.kind === 'file'
+          ? await streamProxy.createLocalFileToken({ deviceId: this.device.id, audioId, filePath: target.path, track: item.track })
+          : streamProxy.createStreamToken({
+              deviceId: this.device.id,
+              audioId,
+              track: item.track,
+              stream: { url: target.url, quality: '128k', sourceId: 'podcast', headers: {} },
+            });
+      this.lastResolveMs = Date.now() - t0;
+      if (this.tier2ReadyPromise) await this.tier2ReadyPromise;
+      if (this.state.epoch !== epoch) return;
+      const streamUrl = `${this.deps.publicBaseUrl}/s/${rec.token}`;
+      this.lastPushedStreamUrl = streamUrl;
+      await adapter.setLoop(0).catch(() => {});
+      await adapter.playTrack({ audioId, url: streamUrl }, 'REPLACE_ALL');
+      if (!isAudioItem(item)) db.addPlayHistory(this.device.id, this.device.name, item.track);
+      const label = item.track.platform === 'local' ? '本地曲库' : item.track.platform === 'podcast' ? '播客' : '本地有声';
+      await this.dispatch({
+        type: 'TRACK_PUSHED',
+        audioId,
+        token: rec.token,
+        durationMs: (item.track.durationSec ?? 0) * 1000,
+        quality: item.track.qualities[0] ?? '128k',
+        sourceName: label,
+        now: Date.now(),
+      });
+    } catch (e) {
+      if (this.state.epoch !== epoch) return;
+      await this.dispatch({ type: 'TRACK_RESOLVE_FAILED', reason: (e as Error).message, now: Date.now() });
+    }
+  }
+
+  // ---- ADR-010: 有声 voice handling ----
+
+  /** Plays an album from its saved progress (or a given episode number). */
+  async playAudioAlbum(albumId: string, opts: { episodeNum?: number | null; episodeIndex?: number } = {}): Promise<void> {
+    const audio = this.deps.audio;
+    if (!audio) throw new Error('有声功能未启用');
+    const album = audio.get(albumId);
+    if (!album) throw new Error('专辑不存在');
+    if (!audio.isAlbumReachable(albumId)) throw new Error('有声书所在的存储暂时连不上');
+    const sp =
+      opts.episodeIndex !== undefined
+        ? { index: opts.episodeIndex, positionMs: 0 }
+        : audio.startPoint(albumId, this.device.id, opts.episodeNum ?? null);
+    const built = audio.buildQueue(albumId, sp.index);
+    if (!built) throw new Error(`「${album.title}」没有可播放的内容`);
+    await this.enqueue(() =>
+      this.dispatch({ type: 'LOAD_QUEUE', queue: built.items, startIndex: built.startQueueIndex, now: Date.now(), startPositionMs: sp.positionMs })
+    );
+  }
+
+  /** Current audio album + absolute episode index when an episode is in the queue. */
+  private currentAudio(): { albumId: string; episodeIndex: number } | null {
+    const item = this.state.queue[this.state.currentIndex];
+    if (!isAudioItem(item)) return null;
+    const meta = item!.track.rawMeta as { albumId?: string; episodeIndex?: number };
+    return meta.albumId && typeof meta.episodeIndex === 'number' ? { albumId: meta.albumId, episodeIndex: meta.episodeIndex } : null;
+  }
+
+  /**
+   * Tries to handle an utterance as a 有声 request. Returns true when handled (incl. spoken errors);
+   * false = not ours, continue with the music parser / pass through.
+   */
+  private async tryHandleAudio(req: AudioRequest, dialogId: string): Promise<boolean> {
+    const audio = this.deps.audio;
+    if (!audio) return false;
+    const cur = this.currentAudio();
+    switch (req.kind) {
+      case 'sleep': {
+        await this.quietAck(async () => {
+          await this.setSleepTimer(req.minutes);
+          await this.deps.adapter.tts(`好的，${req.minutes}分钟后停止播放`).catch(() => {});
+        });
+        return true;
+      }
+      case 'cancel_sleep': {
+        if (this.state.sleepAt === null) return false;
+        await this.quietAck(async () => {
+          await this.setSleepTimer(null);
+          await this.deps.adapter.tts('已取消定时').catch(() => {});
+        });
+        return true;
+      }
+      case 'which': {
+        if (!cur) return false;
+        await this.quietAck(async () => {
+          await this.enqueue(() => this.dispatch({ type: 'AI_SUSPEND', now: Date.now() }));
+          await this.deps.adapter.tts(audio.describeEpisode(cur.albumId, cur.episodeIndex)).catch(() => {});
+          setTimeout(() => void this.enqueue(() => this.dispatch({ type: 'PREEMPTED_TIMEOUT', now: Date.now() })), 4500);
+        });
+        return true;
+      }
+      case 'episode': {
+        if (!cur) return false;
+        await this.executeVoiceContent(dialogId, () => this.playAudioAlbum(cur.albumId, { episodeNum: req.num }));
+        return true;
+      }
+      case 'play': {
+        const hit = audio.findForVoice(req.query, { loose: req.loose, deviceId: this.device.id });
+        if (!hit) return false;
+        await this.executeVoiceContent(dialogId, () => this.playAudioAlbum(hit.album.id, { episodeNum: hit.episodeNum }));
+        return true;
+      }
+    }
+  }
+
+  /** Mute XiaoAi's own reply, run `fn` (which may speak), then restore. */
+  private async quietAck(fn: () => Promise<void>): Promise<void> {
+    await this.deps.adapter.muteGuard(true, 2500).catch(() => {});
+    await this.deps.adapter.stop().catch(() => {});
+    await this.deps.adapter.muteGuard(false).catch(() => {});
+    await fn();
   }
 
   // ---- Voice Instruction Pipeline (ADR-004 §2 & §3) ----
@@ -619,6 +857,29 @@ export class SpeakerSession {
 
     // A new final utterance means the user spoke again: stop any AI answer still talking.
     this.ai?.interrupt();
+
+    // ADR-010: 有声 albums / episodes / sleep timer before songs (「播放三侠剑」 is an album, not a song).
+    const audioReq = this.deps.audio ? parseAudioRequest(parsed.finalAsrText) : null;
+    if (audioReq) {
+      const handled = await this.tryHandleAudio(audioReq, parsed.dialogId).catch(() => false);
+      if (handled) {
+        if (this.preMutedDialogId === parsed.dialogId) this.preMutedDialogId = null;
+        const intent = audioReq.kind === 'which' ? 'audio_which' : audioReq.kind === 'sleep' ? 'sleep_timer' : audioReq.kind === 'cancel_sleep' ? 'cancel_sleep' : 'play_audio';
+        const arg = audioReq.kind === 'play' ? audioReq.query : audioReq.kind === 'episode' ? `第${audioReq.num}集` : audioReq.kind === 'sleep' ? `${audioReq.minutes}分钟` : '';
+        this.deps.onVoiceLog(
+          this.deps.db.addVoiceLog({
+            deviceId: this.device.id,
+            deviceName: this.device.name,
+            rawText: parsed.finalAsrText,
+            normalized: parsed.finalAsrText,
+            matchedIntent: intent,
+            arg,
+            handled: true,
+          })
+        );
+        return;
+      }
+    }
 
     const matched = parseVoiceUtterance(parsed.finalAsrText, {
       activeControl: this.state.activeControl,

@@ -177,6 +177,32 @@ function cachePct(): number {
         </div>
       </section>
 
+      <!-- Local-first + audio progress (ADR-009 M2 / ADR-010) -->
+      <section class="card space-y-3 p-4">
+        <h3 class="card-title"><HardDrive /> 本地内容</h3>
+        <div class="flex items-start justify-between gap-3 rounded-xl border border-white/[0.05] bg-slate-950/40 px-3 py-2.5">
+          <div class="text-xs">
+            <div class="text-slate-200">本地优先</div>
+            <div class="mt-0.5 text-[11px] text-slate-500">点歌时本地曲库有同名歌曲就直接播放 NAS 上的文件</div>
+          </div>
+          <ToggleSwitch :model-value="settings.localFirst" size="sm" label="本地优先" @update:model-value="(v: boolean) => saveSettings({ localFirst: v })" />
+        </div>
+        <div class="flex items-start justify-between gap-3 rounded-xl border border-white/[0.05] bg-slate-950/40 px-3 py-2.5">
+          <div class="text-xs">
+            <div class="text-slate-200">有声进度</div>
+            <div class="mt-0.5 text-[11px] text-slate-500">全家共享：客厅听到第 35 集，到次卧说「继续听」接着播</div>
+          </div>
+          <select
+            class="select py-1 text-xs"
+            :value="settings.audioProgressScope"
+            @change="saveSettings({ audioProgressScope: ($event.target as HTMLSelectElement).value as 'home' | 'device' })"
+          >
+            <option value="home">全家共享</option>
+            <option value="device">每台音箱各自记录</option>
+          </select>
+        </div>
+      </section>
+
       <!-- Network -->
       <section class="card space-y-3 p-4">
         <h3 class="card-title"><Globe /> 网络与安全</h3>

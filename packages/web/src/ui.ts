@@ -57,7 +57,25 @@ export const INTENT_LABELS: Record<VoiceIntentType, string> = {
   loop_mode: '切换模式',
   favorite: '收藏',
   ai_chat: 'AI 对话',
+  play_audio: '有声',
+  audio_which: '第几集',
+  sleep_timer: '定时关闭',
+  cancel_sleep: '取消定时',
 };
+
+export const AUDIO_CATEGORY_LABELS: Record<string, string> = {
+  pingshu: '评书',
+  xiangsheng: '相声',
+  novel: '小说',
+  show: '节目',
+  podcast: '播客',
+};
+
+export function formatHours(sec: number): string {
+  if (!sec) return '';
+  const h = sec / 3600;
+  return h >= 1 ? `${h >= 10 ? Math.round(h) : h.toFixed(1)} 小时` : `${Math.max(1, Math.round(sec / 60))} 分钟`;
+}
 
 export const ALERT_ICON = CircleExclamationPoint;
 

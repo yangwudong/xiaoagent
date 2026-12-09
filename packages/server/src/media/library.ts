@@ -122,6 +122,7 @@ export class MediaLibrary {
   private scanning: Promise<void> | null = null;
   private timer: NodeJS.Timeout | null = null;
   private firstTimer: NodeJS.Timeout | null = null;
+  private scannedListeners = new Set<(rootId: string, kind: 'music' | 'audio') => void>();
 
   constructor(
     private readonly db: AppDatabase,
@@ -152,6 +153,54 @@ export class MediaLibrary {
   stop() {
     if (this.firstTimer) clearTimeout(this.firstTimer);
     if (this.timer) clearInterval(this.timer);
+  }
+
+  /** Called after a root was scanned successfully (index may have changed). */
+  onScanned(cb: (rootId: string, kind: 'music' | 'audio') => void): () => void {
+    this.scannedListeners.add(cb);
+    return () => this.scannedListeners.delete(cb);
+  }
+
+  rootsOfKind(kind: 'music' | 'audio'): MediaRootConfig[] {
+    return this.roots.filter((r) => r.kind === kind);
+  }
+
+  /** All indexed files of one kind (for in-memory indexes: ~20k rows, a few MB). */
+  listFiles(kind: 'music' | 'audio'): Array<MediaFileRow & { mtimeMs: number }> {
+    const ids = this.rootsOfKind(kind).map((r) => r.id);
+    if (!ids.length) return [];
+    const rows = this.db.db
+      .prepare(`SELECT * FROM media_files WHERE root_id IN (${ids.map(() => '?').join(',')})`)
+      .all(...ids) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({ ...mapFile(r), mtimeMs: Number(r.mtime_ms) }));
+  }
+
+  /** Image files (skipped by the audio probe) in a directory, e.g. album.jpg / cover.png. */
+  listImages(rootId: string, dir: string): string[] {
+    const prefix = dir ? `${dir}/` : '';
+    return (
+      this.db.db
+        .prepare(
+          `SELECT rel_path FROM media_skipped WHERE root_id = ? AND rel_path LIKE ? ESCAPE '\\'
+           AND (lower(rel_path) LIKE '%.jpg' OR lower(rel_path) LIKE '%.jpeg' OR lower(rel_path) LIKE '%.png')`
+        )
+        .all(rootId, `${prefix.replace(/[%_\\]/g, (c) => '\\' + c)}%`) as Array<{ rel_path: string }>
+    )
+      .map((r) => r.rel_path)
+      .filter((p) => !p.slice(prefix.length).includes('/'));
+  }
+
+  /** Absolute path of a file inside a root, or null if it would escape the root. */
+  resolvePath(rootId: string, rel: string): string | null {
+    const root = this.roots.find((x) => x.id === rootId);
+    if (!root) return null;
+    const abs = path.resolve(root.path, rel);
+    return abs.startsWith(root.path + path.sep) ? abs : null;
+  }
+
+  isOnline(rootId: string): boolean {
+    const r = this.db.db.prepare('SELECT online FROM media_roots WHERE id = ?').get(rootId) as { online: number } | undefined;
+    return Boolean(r?.online);
   }
 
   getProgress(): ScanProgress {
@@ -383,6 +432,13 @@ export class MediaLibrary {
     this.progress.skipped = skipped;
     const ms = Date.now() - t0;
     setRoot.run({ id: root.id, online: 1, err: walkError, at: Date.now(), ms, files: agg.n, skipped, bytes: agg.b });
+    for (const cb of this.scannedListeners) {
+      try {
+        cb(root.id, root.kind);
+      } catch (e) {
+        this.log(`media: post-scan hook failed: ${(e as Error).message}`);
+      }
+    }
     this.log(
       `media: scanned ${root.id} in ${(ms / 1000).toFixed(1)}s — ${agg.n} files (+${this.progress.added} ~${this.progress.updated} -${this.progress.removed}), ${skipped} skipped`
     );

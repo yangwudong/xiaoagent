@@ -32,6 +32,11 @@ import { PairError, PairingSession, scanSubnet } from './pairing/client.js';
 import { loadOrCreateServerTls } from './pairing/tls.js';
 import { SpectrumAnalyzer } from './stream/spectrum.js';
 import { MediaLibrary } from './media/library.js';
+import { LocalMusicIndex } from './media/local-music.js';
+import { AudioLibrary } from './media/audio-library.js';
+import { PodcastService, searchApplePodcasts } from './media/podcasts.js';
+import type { DirectMedia } from './player/session.js';
+import type { AudioCategory, AudioAlbumKind } from '@xiaoagent/shared';
 import { SourceHost } from './sources/host.js';
 import { AudioFileCache } from './stream/cache.js';
 import { StreamProxy } from './stream/proxy.js';
@@ -48,6 +53,8 @@ export interface AppContext {
   playerManager: PlayerManager;
   audioCache: AudioFileCache;
   media: MediaLibrary;
+  audio: AudioLibrary;
+  podcasts: PodcastService;
   generatedInitialPassword: string | null;
   shutdown: () => Promise<void>;
 }
@@ -107,6 +114,35 @@ export async function buildApp(
   // ADR-009: local media library (read-only roots)
   const media = new MediaLibrary(db, config.mediaRoots ?? [], (m) => logger.info('media', m));
   if (opts.mediaScanSchedule ?? opts.startSources !== false) media.startSchedule();
+  // ADR-009 M2: local songs join search; ADR-010: 有声 albums + podcasts
+  const localMusic = new LocalMusicIndex(media);
+  resolver.setLocalSearcher((q, mode, limit) => localMusic.search(q, mode, limit));
+  const podcasts = new PodcastService(db, (m) => logger.info('media', m), () => db.getSettings().allowPrivateNetwork);
+  if (opts.startSources !== false) podcasts.startSchedule();
+  const audioLib = new AudioLibrary(db, media, podcasts, (m) => logger.info('media', m));
+  const directMedia: DirectMedia = {
+    resolve(track) {
+      const meta = track.rawMeta as { fileId?: string; url?: string };
+      if (track.platform === 'local') {
+        const p = localMusic.resolvePath(String(meta.fileId ?? track.id));
+        return p ? { kind: 'file', path: p } : null;
+      }
+      if (track.platform === 'audio') {
+        const f = audioLib.episodeFile(String(meta.fileId ?? track.id));
+        return f && media.isOnline(f.rootId) ? { kind: 'file', path: f.path } : null;
+      }
+      if (track.platform === 'podcast') {
+        const url = typeof meta.url === 'string' ? meta.url : podcasts.getEpisode(track.id)?.url;
+        return url ? { kind: 'url', url } : null;
+      }
+      return null;
+    },
+    unavailableReason(track) {
+      if (track.platform === 'audio') return '有声书所在的存储暂时连不上';
+      if (track.platform === 'podcast') return '这期播客已失效';
+      return '本地文件不存在';
+    },
+  };
 
   const audioCache = new AudioFileCache(
     path.join(config.dataDir, 'cache'),
@@ -171,7 +207,8 @@ export async function buildApp(
     config.publicBaseUrl,
     hasWebSubscribers,
     () => aiStore.get(),
-    (m) => logger.info('ai', m)
+    (m) => logger.info('ai', m),
+    { directMedia, audio: audioLib }
   );
   playerManagerRef = playerManager;
   const logAiState = (cfg: AiConfig | null) =>
@@ -1037,6 +1074,108 @@ export async function buildApp(
     return { files: media.search(req.query.q ?? '', { kind, limit: Number(req.query.limit) || 30 }) };
   });
 
+  // ---- 有声 albums & podcasts (ADR-010) ----
+  app.get<{ Querystring: { deviceId?: string; hidden?: string } }>('/api/audio/albums', async (req) => ({
+    albums: audioLib.list({ deviceId: req.query.deviceId || null, includeHidden: req.query.hidden === '1' }),
+    stats: audioLib.stats(),
+    scope: db.getSettings().audioProgressScope,
+  }));
+
+  app.get<{ Params: { albumId: string }; Querystring: { deviceId?: string } }>('/api/audio/albums/:albumId', async (req, reply) => {
+    const a = audioLib.get(req.params.albumId);
+    if (!a) return reply.code(404).send({ error: '专辑不存在' });
+    return {
+      album: audioLib.toView(a, req.query.deviceId || null),
+      episodes: a.episodes.map(({ fileId: _f, url: _u, ...e }) => e),
+    };
+  });
+
+  app.patch<{ Params: { albumId: string }; Body: { category?: AudioCategory; kind?: AudioAlbumKind; hidden?: boolean } }>(
+    '/api/audio/albums/:albumId',
+    async (req, reply) => {
+      try {
+        const album = audioLib.setOverrides(req.params.albumId, req.body ?? {});
+        if (!album) return reply.code(404).send({ error: '专辑不存在或不可编辑' });
+        return { album };
+      } catch (e) {
+        return reply.code(400).send({ error: (e as Error).message });
+      }
+    }
+  );
+
+  app.delete<{ Params: { albumId: string } }>('/api/audio/albums/:albumId/progress', async (req) => {
+    audioLib.resetProgress(req.params.albumId);
+    return { ok: true };
+  });
+
+  app.get<{ Params: { albumId: string } }>('/api/audio/albums/:albumId/cover', async (req, reply) => {
+    const p = audioLib.coverPath(req.params.albumId);
+    if (!p || !fs.existsSync(p)) return reply.code(404).send({ error: 'no cover' });
+    reply.header('Cache-Control', 'private, max-age=86400');
+    reply.type(p.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg');
+    return reply.send(fs.createReadStream(p));
+  });
+
+  app.post<{ Params: { albumId: string }; Body: { deviceId?: string; episodeIndex?: number } }>(
+    '/api/audio/albums/:albumId/play',
+    async (req, reply) => {
+      const session = req.body?.deviceId ? playerManager.getSession(req.body.deviceId) : undefined;
+      if (!session) return reply.code(400).send({ error: '请选择音箱' });
+      try {
+        await session.playAudioAlbum(req.params.albumId, {
+          episodeIndex: typeof req.body.episodeIndex === 'number' ? req.body.episodeIndex : undefined,
+        });
+        return { ok: true, player: session.getSnapshot() };
+      } catch (e) {
+        return reply.code(400).send({ error: (e as Error).message });
+      }
+    }
+  );
+
+  app.post<{ Params: { deviceId: string }; Body: { minutes?: number | null } }>('/api/devices/:deviceId/sleep', async (req, reply) => {
+    const session = playerManager.getSession(req.params.deviceId);
+    if (!session) return reply.code(404).send({ error: '设备不存在' });
+    const m = req.body?.minutes;
+    if (m !== null && m !== undefined && (!Number.isFinite(m) || m < 1 || m > 600)) {
+      return reply.code(400).send({ error: '定时范围 1–600 分钟' });
+    }
+    const at = await session.setSleepTimer(m ?? null);
+    return { sleepAt: at };
+  });
+
+  app.get<{ Querystring: { q?: string; country?: string } }>('/api/podcasts/search', async (req, reply) => {
+    try {
+      return { results: await searchApplePodcasts(req.query.q ?? '', req.query.country === 'us' ? 'us' : 'cn') };
+    } catch (e) {
+      return reply.code(502).send({ error: `Apple 播客搜索失败：${(e as Error).message}` });
+    }
+  });
+
+  app.get('/api/podcasts', async () => ({ podcasts: podcasts.list() }));
+
+  app.post<{ Body: { feedUrl?: string; appleId?: string } }>('/api/podcasts', async (req, reply) => {
+    try {
+      return { podcast: await podcasts.subscribe(req.body ?? {}) };
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+
+  app.post<{ Params: { id: string } }>('/api/podcasts/:id/refresh', async (req, reply) => {
+    try {
+      await podcasts.refresh(req.params.id);
+      return { podcast: podcasts.get(req.params.id) };
+    } catch (e) {
+      return reply.code(502).send({ error: (e as Error).message });
+    }
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/podcasts/:id', async (req, reply) => {
+    if (!podcasts.unsubscribe(req.params.id)) return reply.code(404).send({ error: '播客不存在' });
+    audioLib.resetProgress(req.params.id);
+    return { ok: true };
+  });
+
   app.post('/api/cache/clear', async () => {
     await audioCache.clear();
     db.purgeExpiredUrlCache();
@@ -1073,6 +1212,7 @@ export async function buildApp(
     await new Promise<void>((r) => (agentTlsServer ? agentTlsServer.close(() => r()) : r()));
     clearInterval(cleanupTimer);
     media.stop();
+    podcasts.stop();
     playerManager.disposeAll();
     gateway.close();
     for (const c of webWss.clients) c.close();
@@ -1094,6 +1234,8 @@ export async function buildApp(
     playerManager,
     audioCache,
     media,
+    audio: audioLib,
+    podcasts,
     generatedInitialPassword: generatedPassword,
     shutdown,
   };

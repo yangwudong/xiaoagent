@@ -214,8 +214,8 @@ export function parseVoiceUtterance(
 function matchControlIntent(
   norm: string
 ): { intent: VoiceIntentType; arg: string; loopMode?: LoopMode } | null {
-  if (/^(?:下一首|换一首|切歌)$/.test(norm)) return { intent: 'next', arg: '' };
-  if (/^上一首$/.test(norm)) return { intent: 'prev', arg: '' };
+  if (/^(?:下一首|换一首|切歌|下一集|下一回|下一期)$/.test(norm)) return { intent: 'next', arg: '' };
+  if (/^(?:上一首|上一集|上一回|上一期)$/.test(norm)) return { intent: 'prev', arg: '' };
   if (/^(?:暂停|暂停播放)$/.test(norm)) return { intent: 'pause', arg: '' };
   if (/^(?:继续|继续播放|恢复播放)$/.test(norm)) return { intent: 'resume', arg: '' };
   if (/^(?:停止播放|停止|闭嘴|关机|别唱了|退下)$/.test(norm)) return { intent: 'stop', arg: '' };
@@ -308,4 +308,82 @@ export function parseXiaoaiInstruction(rawObj: unknown): ParsedInstruction | nul
   }
 
   return out;
+}
+
+// ---- ADR-010: 有声 (audio albums / podcasts) phrasing ----
+
+export type AudioRequest =
+  | { kind: 'play'; query: string; loose: boolean }
+  | { kind: 'episode'; num: number }
+  | { kind: 'which' }
+  | { kind: 'sleep'; minutes: number }
+  | { kind: 'cancel_sleep' };
+
+const CN_NUM_RE = '[零〇一二两三四五六七八九十百千]+';
+const CN_D: Record<string, number> = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+
+function numFrom(s: string): number | null {
+  if (/^\d+$/.test(s)) return Number.parseInt(s, 10);
+  if (!new RegExp(`^${CN_NUM_RE}$`).test(s)) return null;
+  if (!/[十百千]/.test(s)) return [...s].reduce((n, ch) => n * 10 + CN_D[ch], 0);
+  let total = 0;
+  let cur = 0;
+  for (const ch of s) {
+    if (ch in CN_D) cur = CN_D[ch];
+    else {
+      total += (cur || 1) * ({ 十: 10, 百: 100, 千: 1000 } as Record<string, number>)[ch];
+      cur = 0;
+    }
+  }
+  return total + cur;
+}
+
+const LOOSE_VERBS = ['继续听', '接着听', '继续播放', '接着播放', '我要听', '我想听', '想听', '再听'];
+const STRICT_VERBS = ['播放', '来一段', '来段', '来点', '听一下', '听', '放'];
+
+/**
+ * Recognizes 有声-related phrasing (no library lookup here; the session decides whether to take it).
+ * - 「三十分钟后停止播放」「定时20分钟」「半小时后关闭」 → sleep
+ * - 「取消定时」 → cancel_sleep
+ * - 「这是第几集」「现在第几回」 → which
+ * - 「第三十五集」「播放第35回」 → episode
+ * - 「继续听三侠剑」「我想听评书」「播放单田芳的三侠剑」 → play (loose for 继续/想听 verbs)
+ */
+export function parseAudioRequest(rawText: string): AudioRequest | null {
+  const s = normalizeForContent(rawText).replace(/\s+/g, '').replace(/(?:吧|啊|呀|哦)+$/u, '');
+  if (!s) return null;
+
+  if (/^(?:取消|关闭|关掉)(?:定时|睡眠定时)(?:关闭|停止|关机|播放)?$/.test(s)) return { kind: 'cancel_sleep' };
+
+  const dur = `(\\d{1,3}|${CN_NUM_RE}|半)\\s*(?:个)?(分钟|分|小时|钟头)(半)?`;
+  const stopVerb = '(?:停止播放|停止|关闭播放|关闭|关机|暂停播放|暂停|停|结束播放)';
+  let m = new RegExp(`^(?:定时|设置定时)?${dur}(?:以后|之后|后)${stopVerb}$`).exec(s) ?? new RegExp(`^(?:定时|设置定时)${dur}(?:${stopVerb})?$`).exec(s);
+  if (m) {
+    const n = m[1] === '半' ? 0.5 : numFrom(m[1]);
+    if (n !== null && n > 0) {
+      const minutes = m[2] === '小时' || m[2] === '钟头' ? n * 60 + (m[3] ? 30 : 0) : n;
+      if (minutes >= 1 && minutes <= 600) return { kind: 'sleep', minutes: Math.round(minutes) };
+    }
+  }
+
+  if (s.length <= 14 && /(?:第几|哪一)[集回期章]/.test(s)) return { kind: 'which' };
+
+  m = new RegExp(`^(?:播放|放|听|跳到|跳转到|切到|换到)?第(\\d{1,4}|${CN_NUM_RE})[集回章期讲]$`).exec(s);
+  if (m) {
+    const n = numFrom(m[1]);
+    if (n !== null && n > 0) return { kind: 'episode', num: n };
+  }
+
+  for (const v of LOOSE_VERBS) {
+    if (s.startsWith(v)) {
+      const q = s.slice(v.length);
+      // 「继续播放」 alone is the resume control, never an audio request
+      if (!q && (v === '继续播放' || v === '接着播放')) return null;
+      return { kind: 'play', query: q, loose: true };
+    }
+  }
+  for (const v of STRICT_VERBS) {
+    if (s.startsWith(v) && s.length > v.length) return { kind: 'play', query: s.slice(v.length), loose: false };
+  }
+  return null;
 }

@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch, type Component } from 'vue';
 import {
   AudioLines,
+  BookHeadphones,
   CircleCheck,
   CircleExclamationPoint,
   Eye,
@@ -27,6 +28,7 @@ import type {
   WebWsEvent,
 } from '@xiaoagent/shared';
 import { api } from './api';
+import AudioTab from './components/AudioTab.vue';
 import DevicesVoiceTab from './components/DevicesVoiceTab.vue';
 import PlayersTab from './components/PlayersTab.vue';
 import PlaylistsTab from './components/PlaylistsTab.vue';
@@ -35,7 +37,7 @@ import SettingsTab from './components/SettingsTab.vue';
 import SourcesTab from './components/SourcesTab.vue';
 import ConfirmHost from './components/ui/ConfirmHost.vue';
 
-type TabKey = 'players' | 'search' | 'sources' | 'playlists' | 'devices' | 'settings';
+type TabKey = 'players' | 'search' | 'audio' | 'sources' | 'playlists' | 'devices' | 'settings';
 
 interface Toast {
   id: number;
@@ -46,6 +48,7 @@ interface Toast {
 const TABS: Array<{ key: TabKey; label: string; short: string; icon: Component }> = [
   { key: 'players', label: '音箱控制台', short: '音箱', icon: Speaker },
   { key: 'search', label: '搜歌点播', short: '搜歌', icon: Search },
+  { key: 'audio', label: '有声与播客', short: '有声', icon: BookHeadphones },
   { key: 'playlists', label: '歌单与历史', short: '歌单', icon: ListMusic },
   { key: 'sources', label: '音源管理', short: '音源', icon: Puzzle },
   { key: 'devices', label: '设备与语音', short: '设备', icon: Mic },
@@ -479,7 +482,7 @@ onUnmounted(() => {
           <h1 class="text-lg font-semibold text-white">{{ TABS.find((t) => t.key === activeTab)!.label }}</h1>
           <span class="ml-auto hidden items-center gap-1.5 text-[11px] text-slate-500 md:flex">
             <span class="kbd">/</span> 搜歌
-            <span class="kbd ml-1.5">1</span>–<span class="kbd">6</span> 切换页面
+            <span class="kbd ml-1.5">1</span>–<span class="kbd">{{ TABS.length }}</span> 切换页面
           </span>
         </div>
 
@@ -498,6 +501,7 @@ onUnmounted(() => {
           @notify="notify"
           @refresh="loadAll"
         />
+        <AudioTab v-else-if="activeTab === 'audio'" :devices="devices" @notify="notify" />
         <SourcesTab v-else-if="activeTab === 'sources'" :sources="sources" @notify="notify" @refresh="loadAll" />
         <PlaylistsTab
           v-else-if="activeTab === 'playlists'"

@@ -7,8 +7,9 @@ import type { AppDatabase } from '../db/index.js';
 import type { DeviceGateway } from '../device/gateway.js';
 import type { MusicResolver } from '../resolver/index.js';
 import type { StreamProxy } from '../stream/proxy.js';
-import { SpeakerSession } from './session.js';
+import { SpeakerSession, type DirectMedia } from './session.js';
 import type { AiConfig } from '../ai/huajuan.js';
+import type { AudioLibrary } from '../media/audio-library.js';
 
 export class PlayerManager {
   private sessions = new Map<string, SpeakerSession>();
@@ -23,7 +24,8 @@ export class PlayerManager {
     private readonly publicBaseUrl: string,
     private readonly hasWebSubscribers?: () => boolean,
     private readonly ai: (() => AiConfig | null) | null = null,
-    private readonly log?: (m: string) => void
+    private readonly log?: (m: string) => void,
+    private readonly media: { directMedia?: DirectMedia; audio?: AudioLibrary } = {}
   ) {
     for (const dev of db.listDevices()) {
       this.ensureSession(dev.id);
@@ -55,6 +57,8 @@ export class PlayerManager {
       hasWebSubscribers: this.hasWebSubscribers,
       ai: this.ai ?? undefined,
       log: this.log,
+      directMedia: this.media.directMedia,
+      audio: this.media.audio,
       onPlayerUpdate: (id, snapshot) => {
         for (const cb of this.playerUpdateListeners) cb(id, snapshot);
       },

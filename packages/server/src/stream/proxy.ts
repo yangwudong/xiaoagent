@@ -146,22 +146,25 @@ export class StreamProxy {
     audioId: string;
     filePath: string;
     title?: string;
+    /** ADR-009/010: the real queue track (local song / audio episode). */
+    track?: TrackCandidate;
   }): Promise<StreamTokenRecord> {
     const st = await fsp.stat(params.filePath);
     if (!st.isFile()) throw new Error(`Not a regular file: ${params.filePath}`);
     const ext = params.filePath.toLowerCase();
     const contentType = ext.endsWith('.flac')
       ? 'audio/flac'
-      : ext.endsWith('.m4a')
+      : ext.endsWith('.m4a') || ext.endsWith('.mp4') || ext.endsWith('.m4b') || ext.endsWith('.aac')
         ? 'audio/mp4'
         : 'audio/mpeg';
+    const durationMs = (params.track?.durationSec ?? 0) * 1000;
     const token = crypto.randomBytes(24).toString('base64url');
     const now = Date.now();
     const record: StreamTokenRecord = {
       token,
       deviceId: params.deviceId,
       audioId: params.audioId,
-      track: {
+      track: params.track ?? {
         id: token,
         platform: 'local',
         title: params.title ?? 'Local Audio',
@@ -172,7 +175,7 @@ export class StreamProxy {
       stream: null,
       localFilePath: params.filePath,
       createdAt: now,
-      expiresAt: now + 60 * 60 * 1000,
+      expiresAt: now + Math.max(60 * 60 * 1000, durationMs + 30 * 60 * 1000),
       probed: true,
       supportsRange: true,
       contentLength: st.size,

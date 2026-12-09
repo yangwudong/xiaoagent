@@ -46,6 +46,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   maxSources: 10,
   cacheMaxMb: 2048,
   looseModeBlacklist: DEFAULT_LOOSE_BLACKLIST,
+  localFirst: true,
+  audioProgressScope: 'home',
 };
 
 export interface DeviceRow extends DeviceConfig {
@@ -293,6 +295,62 @@ export class AppDatabase {
         INSERT INTO media_files_fts(media_files_fts, rowid, title, artist, album, dir, file_name)
         VALUES ('delete', old.rowid, old.title, old.artist, old.album, old.dir, old.file_name);
       END;
+      -- ADR-010: 有声 albums (local dirs + podcasts), progress, podcast feeds
+      CREATE TABLE IF NOT EXISTS audio_albums (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        root_id TEXT,
+        dir TEXT,
+        title TEXT NOT NULL,
+        author TEXT,
+        reader TEXT,
+        category TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        hidden INTEGER NOT NULL DEFAULT 0,
+        user_category TEXT,
+        user_kind TEXT,
+        user_hidden INTEGER,
+        episode_count INTEGER NOT NULL DEFAULT 0,
+        total_sec REAL NOT NULL DEFAULT 0,
+        pic_path TEXT,
+        pic_url TEXT,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS audio_progress (
+        album_id TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        episode_id TEXT NOT NULL,
+        episode_index INTEGER NOT NULL,
+        position_ms INTEGER NOT NULL,
+        completed INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (album_id, scope)
+      );
+      CREATE TABLE IF NOT EXISTS podcasts (
+        id TEXT PRIMARY KEY,
+        feed_url TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        author TEXT,
+        image_url TEXT,
+        description TEXT,
+        apple_id TEXT,
+        last_fetch_at INTEGER,
+        last_error TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS podcast_episodes (
+        id TEXT PRIMARY KEY,
+        podcast_id TEXT NOT NULL,
+        guid TEXT NOT NULL,
+        title TEXT NOT NULL,
+        pub_ts INTEGER,
+        url TEXT NOT NULL,
+        mime TEXT,
+        duration_sec REAL,
+        size INTEGER,
+        UNIQUE (podcast_id, guid)
+      );
+      CREATE INDEX IF NOT EXISTS idx_podcast_episodes_pod ON podcast_episodes(podcast_id, pub_ts);
       CREATE TRIGGER IF NOT EXISTS media_files_au AFTER UPDATE ON media_files BEGIN
         INSERT INTO media_files_fts(media_files_fts, rowid, title, artist, album, dir, file_name)
         VALUES ('delete', old.rowid, old.title, old.artist, old.album, old.dir, old.file_name);

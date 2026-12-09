@@ -89,6 +89,8 @@ export interface PlayerSnapshot {
   currentQuality: Quality | null;
   currentSourceName: string | null;
   telemetry?: DeviceTelemetry;
+  /** Sleep timer deadline (epoch ms), null when not set (ADR-010 §3). */
+  sleepAt?: number | null;
 }
 
 export interface DeviceWithPlayer extends DeviceConfig {
@@ -187,7 +189,11 @@ export type VoiceIntentType =
   | 'stop'
   | 'loop_mode'
   | 'favorite'
-  | 'ai_chat';
+  | 'ai_chat'
+  | 'play_audio'
+  | 'audio_which'
+  | 'sleep_timer'
+  | 'cancel_sleep';
 
 export interface VoiceRuleRecord {
   id: string;
@@ -217,6 +223,69 @@ export interface AppSettings {
   maxSources: number;
   cacheMaxMb: number;
   looseModeBlacklist: string[];
+  /** ADR-009 M2: rank local library songs above online results. */
+  localFirst: boolean;
+  /** ADR-010 §2: audio progress shared by the household or kept per speaker. */
+  audioProgressScope: 'home' | 'device';
+}
+
+// ---- ADR-010: 有声 albums & podcasts ----
+export type AudioCategory = 'pingshu' | 'xiangsheng' | 'novel' | 'show' | 'podcast';
+export type AudioAlbumKind = 'serial' | 'collection';
+
+export interface AudioProgress {
+  episodeId: string;
+  episodeIndex: number;
+  positionMs: number;
+  completed: boolean;
+  updatedAt: number;
+  episodeTitle?: string;
+}
+
+export interface AudioAlbum {
+  id: string;
+  source: 'local' | 'podcast';
+  title: string;
+  author: string | null;
+  reader: string | null;
+  category: AudioCategory;
+  kind: AudioAlbumKind;
+  hidden: boolean;
+  episodeCount: number;
+  totalSec: number;
+  picUrl: string | null;
+  dir: string | null;
+  progress: AudioProgress | null;
+}
+
+export interface AudioEpisode {
+  id: string;
+  index: number;
+  num: number | null;
+  title: string;
+  durationSec: number | null;
+  pubTs?: number | null;
+}
+
+export interface PodcastSubscription {
+  id: string;
+  feedUrl: string;
+  title: string;
+  author: string | null;
+  imageUrl: string | null;
+  episodeCount: number;
+  lastFetchAt: number | null;
+  lastError: string | null;
+}
+
+export interface ApplePodcastResult {
+  appleId: string;
+  title: string;
+  author: string;
+  feedUrl: string | null;
+  artworkUrl: string | null;
+  episodeCount: number | null;
+  genre: string | null;
 }
 
 export interface AuthStatus {

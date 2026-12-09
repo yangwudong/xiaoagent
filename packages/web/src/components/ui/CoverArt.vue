@@ -9,7 +9,7 @@ const props = defineProps<{
   spinning?: boolean;
   rounded?: string;
   /** When set and `src` is missing/broken, ask the server for a cross-platform cover. */
-  lookup?: { title: string; artist: string; album?: string };
+  lookup?: { title: string; artist: string; album?: string; platform?: string };
 }>();
 
 const currentSrc = ref<string | undefined>(props.src);
@@ -18,6 +18,8 @@ let triedLookup = false;
 
 async function tryLookup() {
   if (triedLookup || !props.lookup?.title || !props.lookup.artist) return;
+  // 有声 episodes / podcasts have their own art (or none); online song covers would be wrong
+  if (props.lookup.platform === 'audio' || props.lookup.platform === 'podcast') return;
   triedLookup = true;
   const pic = await lookupCover(props.lookup);
   if (pic && pic !== currentSrc.value) {

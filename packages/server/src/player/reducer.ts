@@ -48,12 +48,16 @@ export interface PlayerState {
   protectionWindow: ProtectionWindow | null;
   streamReadToEnd: boolean;
   playStartedAtMs: number;
+  /** ADR-010: seek here once the freshly pushed track starts playing (resume an audio episode). */
+  pendingSeekMs: number;
+  /** ADR-010: sleep timer deadline (epoch ms). */
+  sleepAt: number | null;
 }
 
 export type PlayerEvent =
   | { type: 'AGENT_ONLINE'; snapshot: DeviceStatus; now: number }
   | { type: 'AGENT_OFFLINE'; now: number }
-  | { type: 'LOAD_QUEUE'; queue: QueueItem[]; startIndex: number; now: number }
+  | { type: 'LOAD_QUEUE'; queue: QueueItem[]; startIndex: number; now: number; startPositionMs?: number }
   | { type: 'APPEND_QUEUE'; items: QueueItem[] }
   | { type: 'REMOVE_QUEUE_ITEM'; queueId: string; now: number }
   | { type: 'CLEAR_QUEUE'; now: number }
@@ -78,7 +82,9 @@ export type PlayerEvent =
   | { type: 'CLOSE_PROTECTION_WINDOW'; restoreMute: boolean }
   | { type: 'SET_RESTARTING_AIVS'; active: boolean }
   | { type: 'PREEMPTED_TIMEOUT'; now: number }
-  | { type: 'AI_SUSPEND'; now: number };
+  | { type: 'AI_SUSPEND'; now: number }
+  | { type: 'SET_SLEEP'; at: number | null }
+  | { type: 'SLEEP_FIRE'; now: number };
 
 export type PlayerEffect =
   | { type: 'RESOLVE_AND_PUSH_CURRENT'; epoch: number; audioId: string; isFallback?: boolean }
@@ -139,8 +145,33 @@ export function createInitialPlayerState(init: {
     protectionWindow: null,
     streamReadToEnd: false,
     playStartedAtMs: 0,
+    pendingSeekMs: 0,
+    sleepAt: null,
   };
 }
+
+/** ADR-010: 有声 / podcast episodes play in album order and stop at the end (no loop / shuffle). */
+export function isAudioItem(item: QueueItem | undefined): boolean {
+  const p = item?.track.platform;
+  return p === 'audio' || p === 'podcast';
+}
+
+function nextIndexFor(
+  state: PlayerState,
+  direction: 'next' | 'prev' | 'natural',
+  randomFn?: () => number
+): number | null {
+  if (isAudioItem(state.queue[state.currentIndex])) {
+    if (state.queue.length === 0) return null;
+    if (direction === 'prev') return Math.max(0, state.currentIndex - 1);
+    const n = state.currentIndex + 1;
+    return n < state.queue.length ? n : null;
+  }
+  return computeNextIndex(state.queue.length, state.currentIndex, state.loopMode, direction, randomFn);
+}
+
+/** Within this window around the sleep deadline a stop is the timer (ours or XiaoAi's), not an interruption. */
+const SLEEP_STOP_WINDOW_MS = 120_000;
 
 export function toPlayerSnapshot(st: PlayerState): PlayerSnapshot {
   return {
@@ -160,6 +191,7 @@ export function toPlayerSnapshot(st: PlayerState): PlayerSnapshot {
     alert: st.alert,
     currentQuality: st.currentQuality,
     currentSourceName: st.currentSourceName,
+    sleepAt: st.sleepAt,
   };
 }
 
@@ -207,7 +239,7 @@ function advanceOrStop(
   effects: PlayerEffect[],
   randomFn?: () => number
 ): PlayerState {
-  const nextIdx = computeNextIndex(state.queue.length, state.currentIndex, state.loopMode, direction, randomFn);
+  const nextIdx = nextIndexFor(state, direction, randomFn);
   if (nextIdx === null) {
     return {
       ...state,
@@ -218,6 +250,7 @@ function advanceOrStop(
       positionMs: 0,
       streamReadToEnd: false,
       playStartedAtMs: 0,
+      pendingSeekMs: 0,
     };
   }
   const { epoch, audioSeq, audioId } = nextEpochAudio(state);
@@ -239,6 +272,7 @@ function advanceOrStop(
     streamReadToEnd: false,
     playStartedAtMs: 0,
     watchdogMismatches: 0,
+    pendingSeekMs: 0,
   };
 }
 
@@ -356,6 +390,8 @@ export function reducePlayer(
           streamReadToEnd: false,
           playStartedAtMs: 0,
           watchdogMismatches: 0,
+          pendingSeekMs: Math.max(0, Math.round(event.startPositionMs ?? 0)),
+          positionUpdatedAt: 0,
         },
         effects,
       };
@@ -461,6 +497,7 @@ export function reducePlayer(
           consecutiveFailures: 0,
           midPlayRetried: false,
           streamReadToEnd: false,
+          pendingSeekMs: 0,
         },
         effects,
       };
@@ -566,16 +603,21 @@ export function reducePlayer(
           effects.push({ type: 'MUTE_GUARD', on: false });
         }
         // Schedule prefetch if queue has more items
-        const nextIdx = computeNextIndex(state.queue.length, state.currentIndex, state.loopMode, 'natural', randomFn);
+        const nextIdx = nextIndexFor(state, 'natural', randomFn);
         if (nextIdx !== null && nextIdx !== state.currentIndex) {
           effects.push({ type: 'PREFETCH_NEXT', index: nextIdx });
         }
+        // ADR-010: resume an episode where it was left
+        const seekTo = state.pendingSeekMs > 1000 ? state.pendingSeekMs : 0;
+        if (seekTo) effects.push({ type: 'SEND_SEEK', positionMs: seekTo });
+        // natural-end plausibility counts the skipped part as already played
         return {
           state: {
             ...state,
             phase: 'playing',
             volume,
-            positionMs,
+            positionMs: seekTo || positionMs,
+            pendingSeekMs: 0,
             durationMs,
             positionUpdatedAt: event.now,
             consecutiveFailures: 0,
@@ -584,7 +626,7 @@ export function reducePlayer(
             expectedChange: null,
             protectionWindow: null,
             watchdogMismatches: 0,
-            playStartedAtMs: event.now,
+            playStartedAtMs: event.now - seekTo,
           },
           effects,
         };
@@ -653,6 +695,14 @@ export function reducePlayer(
           return { state: advanced, effects };
         }
 
+        // ADR-010: a stop around the sleep deadline (our timer or XiaoAi's own 「N 分钟后停止」) is final.
+        if (state.sleepAt !== null && Math.abs(event.now - state.sleepAt) <= SLEEP_STOP_WINDOW_MS) {
+          return {
+            state: { ...state, phase: 'paused', volume, positionMs, durationMs, sleepAt: null, positionUpdatedAt: event.now },
+            effects,
+          };
+        }
+
         // Rule 5: Recent XiaoAi dialog activity (<= 10s) -> preempted
         if (event.now - state.lastXiaoaiActivityMs <= XIAOAI_ACTIVITY_WINDOW_MS) {
           return {
@@ -697,6 +747,8 @@ export function reducePlayer(
             streamReadToEnd: false,
             expectedChange: { status: 1, untilMs: event.now + EXPECTED_WINDOW_MS },
             volume,
+            // ADR-010: an episode re-pushed after a failure continues where it broke off
+            pendingSeekMs: isAudioItem(state.queue[state.currentIndex]) ? positionMs : 0,
           },
           effects,
         };
@@ -811,6 +863,7 @@ export function reducePlayer(
       return {
         state: {
           ...state,
+          sleepAt: null,
           phase: 'idle',
           epoch: state.epoch + 1,
           activeControl: false,
@@ -841,6 +894,7 @@ export function reducePlayer(
           ...state,
           positionMs: event.positionMs,
           positionUpdatedAt: event.now,
+          playStartedAtMs: state.playStartedAtMs > 0 ? event.now - event.positionMs : state.playStartedAtMs,
         },
         effects,
       };
@@ -1005,6 +1059,33 @@ export function reducePlayer(
 
     case 'SET_RESTARTING_AIVS': {
       return { state: { ...state, restartingAivs: event.active }, effects };
+    }
+
+    case 'SET_SLEEP': {
+      return { state: { ...state, sleepAt: event.at }, effects };
+    }
+
+    case 'SLEEP_FIRE': {
+      if (state.sleepAt === null) return { state, effects };
+      if (state.activeControl && (state.phase === 'playing' || state.phase === 'loading' || state.phase === 'preempted')) {
+        effects.push({ type: 'SEND_PAUSE' });
+        const pos =
+          state.phase === 'playing' && state.positionUpdatedAt > 0
+            ? state.positionMs + Math.max(0, event.now - state.positionUpdatedAt)
+            : state.positionMs;
+        return {
+          state: {
+            ...state,
+            phase: 'paused',
+            sleepAt: null,
+            positionMs: pos,
+            positionUpdatedAt: event.now,
+            expectedChange: { status: 2, untilMs: event.now + EXPECTED_WINDOW_MS },
+          },
+          effects,
+        };
+      }
+      return { state: { ...state, sleepAt: null }, effects };
     }
   }
 }

@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, ref } from 'vue';
 import {
   Activity,
+  AlarmClock,
   AudioWaveform,
   ChevronDown,
   CircleExclamationPoint,
@@ -184,6 +185,26 @@ async function queueOp(deviceId: string, body: Record<string, unknown>) {
   } catch (e) {
     emit('notify', (e as Error).message, true);
   }
+}
+
+const SLEEP_CHOICES = [15, 30, 45, 60, 90];
+const sleepMenuFor = ref<string | null>(null);
+
+async function setSleep(dev: DeviceWithPlayer, minutes: number | null) {
+  sleepMenuFor.value = null;
+  try {
+    await api(`/api/devices/${dev.id}/sleep`, { method: 'POST', body: JSON.stringify({ minutes }) });
+    emit('notify', minutes ? `${minutes} 分钟后停止播放` : '已取消定时');
+  } catch (e) {
+    emit('notify', (e as Error).message, true);
+  }
+}
+
+function sleepLeft(dev: DeviceWithPlayer): string {
+  const at = dev.player.sleepAt;
+  if (!at) return '';
+  const min = Math.max(0, Math.ceil((at - nowMs.value) / 60_000));
+  return min >= 60 ? `${Math.floor(min / 60)}:${String(min % 60).padStart(2, '0')}` : `${min} 分`;
 }
 
 async function clearQueue(dev: DeviceWithPlayer) {
@@ -391,6 +412,38 @@ async function favoriteCurrent(dev: DeviceWithPlayer) {
                   <span v-if="dev.player.currentSourceName" class="truncate text-[10px] text-slate-500">
                     via {{ dev.player.currentSourceName }}
                   </span>
+                </div>
+              </div>
+              <div class="relative shrink-0">
+                <button
+                  class="btn-icon"
+                  :class="dev.player.sleepAt ? 'w-auto gap-1 px-2 text-amber-300' : 'text-slate-500'"
+                  :data-tip="dev.player.sleepAt ? '定时关闭（点击修改）' : '定时关闭'"
+                  aria-label="定时关闭"
+                  @click="sleepMenuFor = sleepMenuFor === dev.id ? null : dev.id"
+                >
+                  <AlarmClock />
+                  <span v-if="dev.player.sleepAt" class="font-mono text-[11px] tabular-nums">{{ sleepLeft(dev) }}</span>
+                </button>
+                <div
+                  v-if="sleepMenuFor === dev.id"
+                  class="absolute right-0 top-full z-30 mt-1 w-36 rounded-xl border border-white/10 bg-slate-950/95 p-1 text-xs shadow-2xl backdrop-blur"
+                >
+                  <button
+                    v-for="m in SLEEP_CHOICES"
+                    :key="m"
+                    class="block w-full rounded-lg px-3 py-1.5 text-left text-slate-200 hover:bg-white/[0.06]"
+                    @click="setSleep(dev, m)"
+                  >
+                    {{ m }} 分钟后停止
+                  </button>
+                  <button
+                    v-if="dev.player.sleepAt"
+                    class="block w-full rounded-lg px-3 py-1.5 text-left text-rose-300 hover:bg-white/[0.06]"
+                    @click="setSleep(dev, null)"
+                  >
+                    取消定时
+                  </button>
                 </div>
               </div>
               <button

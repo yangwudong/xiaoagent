@@ -80,10 +80,22 @@ const PLATFORM_META: Record<
     activePillClass: 'bg-[#E6006B]/25 text-white border-[#E6006B]/60',
   },
   local: {
-    name: '本地',
-    dot: '#94A3B8',
-    badgeClass: 'bg-slate-500/15 text-slate-300 border border-slate-500/35',
-    activePillClass: 'bg-slate-500/25 text-white border-slate-400/60',
+    name: '本地曲库',
+    dot: '#34D399',
+    badgeClass: 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35',
+    activePillClass: 'bg-emerald-500/25 text-white border-emerald-400/60',
+  },
+  audio: {
+    name: '本地有声',
+    dot: '#F59E0B',
+    badgeClass: 'bg-amber-500/15 text-amber-300 border border-amber-500/35',
+    activePillClass: 'bg-amber-500/25 text-white border-amber-400/60',
+  },
+  podcast: {
+    name: '播客',
+    dot: '#A855F7',
+    badgeClass: 'bg-purple-500/15 text-purple-300 border border-purple-500/35',
+    activePillClass: 'bg-purple-500/25 text-white border-purple-400/60',
   },
 };
 
