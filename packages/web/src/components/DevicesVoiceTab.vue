@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import {
   Check,
   ChevronRight,
+  Pencil,
   ShieldCheck,
   ShieldOff,
   Copy,
@@ -136,6 +137,22 @@ async function updateDevice(
   } catch (e) {
     emit('notify', (e as Error).message, true);
   }
+}
+
+const renamingId = ref<string | null>(null);
+const renameDraft = ref('');
+
+function startRename(d: DeviceWithPlayer) {
+  renamingId.value = d.id;
+  renameDraft.value = d.name;
+}
+
+async function commitRename(d: DeviceWithPlayer) {
+  if (renamingId.value !== d.id) return;
+  const name = renameDraft.value.trim();
+  renamingId.value = null;
+  if (!name || name === d.name) return;
+  await updateDevice(d.id, { name });
 }
 
 async function rotateToken(d: DeviceWithPlayer) {
@@ -292,7 +309,25 @@ function filteredLogs(logs: VoiceLogRecord[]) {
             </div>
             <div class="min-w-0">
               <div class="flex items-center gap-1.5 text-sm font-semibold text-white">
-                {{ d.name }}
+                <input
+                  v-if="renamingId === d.id"
+                  :ref="(el) => el && (el as HTMLInputElement).focus()"
+                  v-model="renameDraft"
+                  maxlength="32"
+                  class="input w-32 px-2 py-0.5 text-sm"
+                  @keydown.enter.prevent="commitRename(d)"
+                  @keydown.esc.prevent="renamingId = null"
+                  @blur="commitRename(d)"
+                />
+                <button
+                  v-else
+                  class="group/name inline-flex items-center gap-1 rounded hover:text-brand-200"
+                  title="点击修改名称"
+                  @click="startRename(d)"
+                >
+                  {{ d.name }}
+                  <Pencil class="size-3 text-slate-500 opacity-0 transition group-hover/name:opacity-100" />
+                </button>
                 <span class="status-dot size-1.5" :class="d.player.online ? 'bg-emerald-400' : 'bg-slate-600'" />
                 <span
                   v-if="d.player.online && d.player.telemetry?.secure != null"

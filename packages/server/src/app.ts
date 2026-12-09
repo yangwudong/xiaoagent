@@ -635,7 +635,9 @@ export async function buildApp(
     const entry = pairingSessions.get(req.body?.pairingId ?? '');
     if (!entry) return reply.code(410).send({ error: '配对会话已过期，请重新开始' });
     pairingSessions.delete(req.body!.pairingId!); // one code, one attempt
-    const name = (req.body?.name ?? '').trim().slice(0, 32) || '小爱音箱';
+    const name =
+      (req.body?.name ?? '').trim().slice(0, 32) ||
+      `小爱音箱 ${entry.session.hello?.snTail ?? ''}`.trim();
     const code = (req.body?.code ?? '').replace(/\D/g, '');
     let created: { id: string } | null = null;
     try {

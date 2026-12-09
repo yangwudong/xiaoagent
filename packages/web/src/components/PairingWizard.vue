@@ -37,6 +37,7 @@ const target = ref<DiscoveredSpeaker | null>(null);
 const deviceName = ref('');
 const digits = ref<string[]>(['', '', '', '', '', '']);
 const digitInputs = ref<HTMLInputElement[]>([]);
+const nameInput = ref<HTMLInputElement | null>(null);
 const confirming = ref(false);
 const codeError = ref<string | null>(null);
 const remaining = ref(90);
@@ -104,7 +105,7 @@ async function start(ip: string) {
       }
     }, 1000);
     await nextTick();
-    digitInputs.value[0]?.focus();
+    nameInput.value?.focus();
   } catch (e) {
     emit('notify', (e as Error).message, true);
   } finally {
@@ -136,17 +137,22 @@ function onKey(i: number, ev: KeyboardEvent) {
   }
 }
 
+/** Empty name -> distinguishable default instead of N identical 「小爱音箱」. */
+function finalName(): string {
+  return deviceName.value.trim() || `小爱音箱 ${target.value?.snTail ?? ''}`.trim();
+}
+
 async function confirm() {
   if (!pairingId.value || code.value.length !== 6 || confirming.value) return;
   confirming.value = true;
   try {
     await api('/api/pairing/confirm', {
       method: 'POST',
-      body: JSON.stringify({ pairingId: pairingId.value, code: code.value, name: deviceName.value.trim() || '小爱音箱' }),
+      body: JSON.stringify({ pairingId: pairingId.value, code: code.value, name: finalName() }),
     });
     stopCountdown();
     step.value = 'done';
-    emit('notify', `「${deviceName.value.trim() || '小爱音箱'}」配对成功，已通过加密通道连接`);
+    emit('notify', `「${finalName()}」配对成功，已通过加密通道连接`);
     emit('paired');
   } catch (e) {
     codeError.value = (e as Error).message;
@@ -262,6 +268,21 @@ function reset() {
         <button class="btn-icon" aria-label="取消" @click="cancel"><X /></button>
       </div>
 
+      <div class="mx-auto max-w-sm">
+        <label class="field-label text-center">先给它起个名字</label>
+        <input
+          ref="nameInput"
+          v-model="deviceName"
+          type="text"
+          maxlength="32"
+          placeholder="如：客厅、次卧"
+          class="input text-center"
+          :disabled="confirming"
+          @keydown.enter.prevent="digitInputs[0]?.focus()"
+        />
+      </div>
+
+      <label class="field-label -mb-2 text-center">再输入音箱念出的 6 位配对码</label>
       <div class="flex justify-center gap-2" @paste.prevent="onDigit(0, { target: { value: ($event.clipboardData?.getData('text') ?? '') } } as unknown as Event)">
         <template v-for="(d, i) in digits" :key="i">
           <input
@@ -281,7 +302,6 @@ function reset() {
       </div>
 
       <div class="mx-auto max-w-sm space-y-2">
-        <input v-model="deviceName" type="text" placeholder="给它起个名字（如：客厅）" class="input text-center" :disabled="confirming" />
         <p v-if="codeError" class="text-center text-xs text-rose-400">{{ codeError }}</p>
         <p v-else-if="confirming" class="flex items-center justify-center gap-1.5 text-xs text-brand-300">
           <LoaderCircle class="size-3.5 animate-spin" /> 正在建立加密通道并下发配置…
