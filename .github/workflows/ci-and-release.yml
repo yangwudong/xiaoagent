@@ -101,30 +101,27 @@ jobs:
           # 32-bit musl calls clock_gettime64/statx (syscalls 403/397) that kernel 4.9 lacks,
           # and each failure dumps registers into syslog, which the firmware rotates onto flash.
           - target: aarch64-unknown-linux-musl
-            cc_pkg: gcc-aarch64-linux-gnu
-            linker_env: CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER
-            linker: aarch64-linux-gnu-gcc
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install cross-compilation linker
+      # ring (TLS + PAKE crypto) compiles C/asm for the target. Distro gcc cross toolchains lack
+      # musl headers (bits/libc-header-start.h on gcc 15), so use zig as a hermetic musl C
+      # compiler + linker via cargo-zigbuild.
+      - name: Install zig + cargo-zigbuild
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ${{ matrix.cc_pkg }} musl-tools
-          # ring (TLS + PAKE crypto) compiles C/asm for the target
-          echo "CC_aarch64_unknown_linux_musl=${{ matrix.linker }}" >> "$GITHUB_ENV"
+          pip install --user ziglang==0.15.2
+          cargo install --locked cargo-zigbuild@0.24.1
 
       - name: Add Rust target
         run: rustup target add ${{ matrix.target }}
 
       - name: Build static musl binary
-        env:
-          ${{ matrix.linker_env }}: ${{ matrix.linker }}
         run: |
-          cargo build --manifest-path packages/speaker-agent/Cargo.toml --release --target ${{ matrix.target }}
+          cargo zigbuild --manifest-path packages/speaker-agent/Cargo.toml --release --target ${{ matrix.target }}
           mkdir -p dist/agent
           cp packages/speaker-agent/target/${{ matrix.target }}/release/xiaoagent-speaker \
              dist/agent/xiaoagent-speaker-${{ matrix.target }}
+          file dist/agent/xiaoagent-speaker-${{ matrix.target }}
           ls -lh dist/agent/
 
       - uses: actions/upload-artifact@v7

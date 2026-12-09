@@ -45,9 +45,11 @@ else
     -w /work \
     rust:1-bookworm \
     bash -c "
-      apt-get update -qq && apt-get install -y -qq --no-install-recommends $CC_PKG musl-tools >/dev/null &&
+      apt-get update -qq && apt-get install -y -qq --no-install-recommends python3-pip >/dev/null &&
+      pip install --break-system-packages -q ziglang==0.15.2 &&
+      cargo install --locked cargo-zigbuild@0.24.1 &&
       rustup target add $TARGET &&
-      $LINKER_ENV=$LINKER cargo build --release --target $TARGET
+      cargo zigbuild --release --target $TARGET
     "
   BIN="$AGENT_DIR/target/$TARGET/release/xiaoagent-speaker"
 fi
