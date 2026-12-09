@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "3: wlan0    inet 127.0.0.1/8 scope host wlan0"

@@ -67,6 +67,8 @@ export interface DeviceTelemetry {
   reconnectCount: number;
   proto: number | null;
   bootId: string | null;
+  /** true = wss with pinned cert (ADR-006), false = legacy ws, null = offline */
+  secure?: boolean | null;
 }
 
 export interface PlayerSnapshot {
@@ -227,6 +229,14 @@ export interface PlayHistoryRecord {
   deviceName: string;
   track: TrackCandidate;
   playedAt: number;
+}
+
+export interface DiscoveredSpeaker {
+  ip: string;
+  model: string;
+  snTail: string;
+  agent: string;
+  rom: string;
 }
 
 export type WebWsEvent =

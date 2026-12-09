@@ -30,6 +30,7 @@ export class AgentWsAdapter implements DeviceAdapter {
   private connectedAt: number | null = null;
   private lastRttMs: number | null = null;
   private lastEventAt: number | null = null;
+  private secure = false;
   private reconnectCount = 0;
   private proto: number | null = null;
 
@@ -61,6 +62,7 @@ export class AgentWsAdapter implements DeviceAdapter {
       reconnectCount: this.reconnectCount,
       proto: this.proto,
       bootId: this.lastBootId,
+      secure: this.ws ? this.secure : null,
     };
   }
 
@@ -68,7 +70,7 @@ export class AgentWsAdapter implements DeviceAdapter {
     ws: WebSocket,
     bootId: string,
     initialSnapshot: DeviceStatus,
-    meta: { remoteIp?: string | null; proto?: number } = {}
+    meta: { remoteIp?: string | null; proto?: number; secure?: boolean } = {}
   ): void {
     // Replace any stale socket cleanly without triggering duplicate offline races
     if (this.ws && this.ws !== ws) {
@@ -88,6 +90,7 @@ export class AgentWsAdapter implements DeviceAdapter {
     this.lastEventAt = this.connectedAt;
     if (meta.remoteIp) this.remoteIp = meta.remoteIp;
     if (meta.proto !== undefined) this.proto = meta.proto;
+    this.secure = Boolean(meta.secure);
     if (hadPrior) this.reconnectCount += 1;
 
     if (this.lastBootId !== bootId) {
@@ -247,6 +250,16 @@ export class AgentWsAdapter implements DeviceAdapter {
 
   async tts(text: string): Promise<void> {
     await this.sendReq({ cmd: 'tts', params: { text: text.slice(0, 200) } });
+  }
+
+  /** ADR-006: ask the agent to forget its pairing and restart into pairing mode. */
+  async unpair(): Promise<void> {
+    await this.sendReq({ cmd: 'unpair', params: {} });
+  }
+
+  /** Whether this agent connected over the pinned TLS listener. */
+  isSecure(): boolean {
+    return this.secure;
   }
 
   async muteGuard(on: boolean, maxMs?: number): Promise<void> {

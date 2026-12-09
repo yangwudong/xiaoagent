@@ -2,6 +2,9 @@
 import { computed, onMounted, ref } from 'vue';
 import {
   Check,
+  ChevronRight,
+  ShieldCheck,
+  ShieldOff,
   Copy,
   KeyRound,
   ListFilter,
@@ -26,6 +29,7 @@ import type {
 import { api } from '../api';
 import { confirmDialog } from '../confirm';
 import { copyText, formatAgo, INTENT_LABELS } from '../ui';
+import PairingWizard from './PairingWizard.vue';
 import ToggleSwitch from './ui/ToggleSwitch.vue';
 
 defineProps<{
@@ -157,15 +161,17 @@ async function rotateToken(d: DeviceWithPlayer) {
 
 async function removeDevice(d: DeviceWithPlayer) {
   const ok = await confirmDialog({
-    title: `删除音箱「${d.name}」？`,
-    message: '删除后该音箱将无法连接，播放队列与设置也会一并清除。',
-    confirmText: '删除',
+    title: `解除绑定「${d.name}」？`,
+    message: d.player.online
+      ? '音箱会删除配对信息并回到配对模式，可重新扫描配对；播放队列与设置会一并清除。'
+      : '音箱当前离线，将只删除服务端记录；音箱上线后需手动删除其 config.json 才能重新配对。',
+    confirmText: '解除绑定',
     danger: true,
   });
   if (!ok) return;
   try {
-    await api(`/api/devices/${d.id}`, { method: 'DELETE' });
-    emit('notify', '设备已删除');
+    const res = await api<{ unpaired?: boolean }>(`/api/devices/${d.id}`, { method: 'DELETE' });
+    emit('notify', res.unpaired ? '已解除绑定，音箱已回到配对模式' : '设备已删除');
     emit('refresh');
   } catch (e) {
     emit('notify', (e as Error).message, true);
@@ -232,41 +238,46 @@ function filteredLogs(logs: VoiceLogRecord[]) {
 
 <template>
   <div class="space-y-5">
-    <!-- Add device -->
-    <section class="card space-y-3 p-4">
-      <div>
-        <h3 class="card-title"><Plus /> 添加小爱音箱</h3>
-        <p class="section-hint mt-0.5">每台音箱独立 Token，首次 hello 时自动绑定 SN。</p>
-      </div>
-      <form class="flex gap-2" @submit.prevent="addDevice">
-        <div class="input-icon-wrap flex-1">
-          <Speaker />
-          <input v-model="newDeviceName" type="text" placeholder="设备名称（如：次卧、客厅）" class="input" />
-        </div>
-        <button class="btn btn-primary" :disabled="!newDeviceName.trim()"><Plus /> 添加设备</button>
-      </form>
+    <!-- Add device: zero-touch pairing (ADR-006) -->
+    <PairingWizard @notify="(m: string, e?: boolean) => emit('notify', m, e)" @paired="emit('refresh')" />
 
-      <div v-if="createdProvision" class="animate-fade-in space-y-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] p-3.5 text-xs">
-        <div class="flex items-center justify-between gap-2">
-          <span class="flex items-center gap-1.5 font-medium text-emerald-300">
-            <KeyRound class="size-3.5" /> {{ createdProvision.title }}
-          </span>
-          <div class="flex items-center gap-1">
-            <button class="btn btn-sm" :class="copied ? 'btn-success' : 'btn-secondary'" @click="copyConfig">
-              <Check v-if="copied" />
-              <Copy v-else />
-              {{ copied ? '已复制' : '复制配置' }}
-            </button>
-            <button class="btn-icon btn-icon-sm" aria-label="关闭" @click="closeProvision"><X /></button>
+    <!-- Manual deployment (advanced / fallback) -->
+    <details class="card group p-4 [&_summary::-webkit-details-marker]:hidden">
+      <summary class="flex cursor-pointer select-none items-center justify-between gap-2 text-xs text-slate-400 hover:text-slate-200">
+        <span class="flex items-center gap-1.5"><KeyRound class="size-3.5" /> 手动部署（高级：无外网 / 旧版 Agent / 不支持配对时使用）</span>
+        <ChevronRight class="size-4 transition group-open:rotate-90" />
+      </summary>
+      <div class="mt-3 space-y-3">
+        <p class="section-hint">生成一次性 Token，手动写入音箱 <code class="text-slate-300">/data/xiaoagent/config.json</code>。此方式走明文 ws://，不建议长期使用。</p>
+        <form class="flex gap-2" @submit.prevent="addDevice">
+          <div class="input-icon-wrap flex-1">
+            <Speaker />
+            <input v-model="newDeviceName" type="text" placeholder="设备名称（如：次卧、客厅）" class="input" />
           </div>
+          <button class="btn btn-secondary" :disabled="!newDeviceName.trim()"><Plus /> 生成配置</button>
+        </form>
+        <div v-if="createdProvision" class="animate-fade-in space-y-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] p-3.5 text-xs">
+          <div class="flex items-center justify-between gap-2">
+            <span class="flex items-center gap-1.5 font-medium text-emerald-300">
+              <KeyRound class="size-3.5" /> {{ createdProvision.title }}
+            </span>
+            <div class="flex items-center gap-1">
+              <button class="btn btn-sm" :class="copied ? 'btn-success' : 'btn-secondary'" @click="copyConfig">
+                <Check v-if="copied" />
+                <Copy v-else />
+                {{ copied ? '已复制' : '复制配置' }}
+              </button>
+              <button class="btn-icon btn-icon-sm" aria-label="关闭" @click="closeProvision"><X /></button>
+            </div>
+          </div>
+          <p class="flex items-center gap-1.5 text-amber-300/90">
+            <TriangleExclamationPoint class="size-3.5 shrink-0" />
+            Token 仅显示一次。请写入音箱 <code class="rounded bg-slate-950/60 px-1">/data/xiaoagent/config.json</code>
+          </p>
+          <pre class="overflow-x-auto rounded-lg bg-slate-950/80 p-3 font-mono text-[11px] leading-relaxed text-emerald-200">{{ configJson }}</pre>
         </div>
-        <p class="flex items-center gap-1.5 text-amber-300/90">
-          <TriangleExclamationPoint class="size-3.5 shrink-0" />
-          Token 仅显示一次。请写入音箱 <code class="rounded bg-slate-950/60 px-1">/data/xiaoagent/config.json</code>
-        </p>
-        <pre class="overflow-x-auto rounded-lg bg-slate-950/80 p-3 font-mono text-[11px] leading-relaxed text-emerald-200">{{ configJson }}</pre>
       </div>
-    </section>
+    </details>
 
     <!-- Per-device settings -->
     <div class="grid gap-4 md:grid-cols-2">
@@ -283,13 +294,23 @@ function filteredLogs(logs: VoiceLogRecord[]) {
               <div class="flex items-center gap-1.5 text-sm font-semibold text-white">
                 {{ d.name }}
                 <span class="status-dot size-1.5" :class="d.player.online ? 'bg-emerald-400' : 'bg-slate-600'" />
+                <span
+                  v-if="d.player.online && d.player.telemetry?.secure != null"
+                  class="chip px-1.5 py-0 text-[10px]"
+                  :class="d.player.telemetry.secure ? 'chip-ok' : 'chip-warn'"
+                  :title="d.player.telemetry.secure ? '已通过证书钉扎的 wss 加密连接' : '明文 ws://（手动部署）。解除绑定后重新扫描配对即可升级为加密连接'"
+                >
+                  <ShieldCheck v-if="d.player.telemetry.secure" />
+                  <ShieldOff v-else />
+                  {{ d.player.telemetry.secure ? 'wss' : 'ws 明文' }}
+                </span>
               </div>
               <div class="truncate font-mono text-[10px] text-slate-500">{{ d.id }} · SN {{ d.sn || '未绑定' }}</div>
             </div>
           </div>
           <div class="flex items-center gap-0.5">
             <button class="btn-icon" data-tip="轮换 Token" aria-label="轮换 Token" @click="rotateToken(d)"><KeyRound /></button>
-            <button class="btn-icon hover:bg-rose-500/10 hover:text-rose-400" data-tip="删除设备" aria-label="删除设备" @click="removeDevice(d)">
+            <button class="btn-icon hover:bg-rose-500/10 hover:text-rose-400" data-tip="解除绑定" aria-label="解除绑定" @click="removeDevice(d)">
               <Trash />
             </button>
           </div>

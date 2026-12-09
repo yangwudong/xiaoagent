@@ -1,4 +1,8 @@
 pub mod config;
+pub mod cpace;
+pub mod pair_keys;
+pub mod pairing;
+pub mod tls_pin;
 pub mod dedup;
 pub mod executor;
 pub mod instruction_watcher;
@@ -28,6 +32,8 @@ mod tests {
             server_url: "ws://192.168.1.100:3000/agent/ws".into(),
             token: "test-device-token".into(),
             public_base_url: "http://192.168.1.100:3000".into(),
+            cert_sha256: None,
+            device_id: String::new(),
             allow_restart_aivs: false,
             instruction_log_path: "/tmp/mico_aivs_lab/instruction.log".into(),
             log_file: Some("/tmp/xiaoagent.log".into()),

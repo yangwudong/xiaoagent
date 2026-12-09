@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "${XA_SN:-12345/TESTSPK0001}"

@@ -43,9 +43,13 @@ ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3000 \
     DATA_DIR=/data \
-    WEB_DIST_DIR=/app/web-dist
+    WEB_DIST_DIR=/app/web-dist \
+    AGENT_TLS_PORT=3443
 
-EXPOSE 3000
+# 3000: Web UI + REST + audio streams (http) + legacy agent ws
+# 3443: agent wss with self-signed cert pinned at pairing time (ADR-006). Map it and set
+#       AGENT_TLS_PUBLIC_PORT to the host-side port, e.g. "58443:3443" + AGENT_TLS_PUBLIC_PORT=58443.
+EXPOSE 3000 3443
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"

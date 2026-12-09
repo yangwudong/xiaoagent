@@ -55,7 +55,7 @@ export class DeviceGateway {
     return () => this.deviceCreatedListeners.delete(cb);
   }
 
-  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, secure = false): void {
     const authHeader = req.headers.authorization;
     const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     if (!token) {
@@ -78,11 +78,11 @@ export class DeviceGateway {
     (socket as import('node:net').Socket).setKeepAlive?.(true, 30_000);
 
     this.wss.handleUpgrade(req, socket, head, (ws) => {
-      this.handleConnection(device.id, ws, remoteIp);
+      this.handleConnection(device.id, ws, remoteIp, secure);
     });
   }
 
-  private handleConnection(deviceId: string, ws: WebSocket, remoteIp: string | null): void {
+  private handleConnection(deviceId: string, ws: WebSocket, remoteIp: string | null, secure: boolean): void {
     const adapter = this.ensureAdapter(deviceId);
     let handshakeDone = false;
 
@@ -177,11 +177,12 @@ export class DeviceGateway {
         const reportedIp =
           typeof msg.localIp === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(msg.localIp) ? msg.localIp : null;
         this.log.info(
-          `[gateway:${deviceId}] agent online (sn=${msg.sn}, model=${msg.model}, rom=${msg.rom}, ip=${reportedIp ?? remoteIp ?? '-'}${reportedIp && remoteIp && reportedIp !== remoteIp ? ` via ${remoteIp}` : ''}, agent=v${msg.agentVersion})`
+          `[gateway:${deviceId}] agent online (sn=${msg.sn}, model=${msg.model}, rom=${msg.rom}, ${secure ? 'wss' : 'ws'}, ip=${reportedIp ?? remoteIp ?? '-'}${reportedIp && remoteIp && reportedIp !== remoteIp ? ` via ${remoteIp}` : ''}, agent=v${msg.agentVersion})`
         );
         adapter.attachSocket(ws, msg.bootId, msg.status, {
           remoteIp: reportedIp ?? remoteIp,
           proto: msg.proto,
+          secure,
         });
         return;
       }

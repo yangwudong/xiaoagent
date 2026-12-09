@@ -131,10 +131,24 @@ pub async fn run_ws_loop(
             req.headers_mut().insert("Authorization", hv);
         }
 
-        let ws_stream = match tokio_tungstenite::connect_async(req).await {
+        // ADR-006: pinned wss when paired via PAKE; legacy plain ws for manual (v0.2) configs.
+        let connector = match cfg.pinned_fingerprint() {
+            Some(fp) => match crate::tls_pin::pinned_client_config(fp) {
+                Ok(tls) => Some(tokio_tungstenite::Connector::Rustls(tls)),
+                Err(e) => {
+                    agent_err!("tls config error: {}", e);
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    continue;
+                }
+            },
+            None => Some(tokio_tungstenite::Connector::Plain),
+        };
+        let ws_stream = match tokio_tungstenite::connect_async_tls_with_config(req, None, true, connector).await {
             Ok((stream, _)) => {
-                if let tokio_tungstenite::MaybeTlsStream::Plain(ref tcp) = stream.get_ref() {
-                    set_tcp_keepalive(tcp);
+                match stream.get_ref() {
+                    tokio_tungstenite::MaybeTlsStream::Plain(tcp) => set_tcp_keepalive(tcp),
+                    tokio_tungstenite::MaybeTlsStream::Rustls(tls) => set_tcp_keepalive(tls.get_ref().0),
+                    _ => {}
                 }
                 stream
             }
@@ -347,6 +361,7 @@ pub async fn handle_rpc(
             .await
             .map(|saved| json!({ "on": p.on, "savedVolume": saved })),
         RpcCommand::RestartAivs(_) => executor.restart_aivs().await,
+        RpcCommand::Unpair(_) => crate::pairing::request_unpair(),
     };
 
     match outcome {

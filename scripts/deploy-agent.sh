@@ -11,6 +11,10 @@
 #     [--allow-restart-aivs] \
 #     [--ssh-pubkey ~/.ssh/id_ed25519.pub] \
 #     [--disable-password-auth]
+#
+# Zero-touch pairing (ADR-006, Agent v0.3+): only install the binary, no token on this machine:
+#   ./scripts/deploy-agent.sh --host 192.168.1.50 --bin <aarch64 agent> --pairing-mode
+#   -> then open XiaoAgent Web UI「设备与语音」->「扫描局域网」, listen to the spoken 6-digit code.
 set -euo pipefail
 
 HOST=""
@@ -21,6 +25,7 @@ TOKEN=""
 ALLOW_RESTART="false"
 SSH_PUBKEY=""
 DISABLE_PW="false"
+PAIRING_MODE="false"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -32,12 +37,18 @@ while [[ $# -gt 0 ]]; do
     --allow-restart-aivs) ALLOW_RESTART="true"; shift ;;
     --ssh-pubkey) SSH_PUBKEY="$2"; shift 2 ;;
     --disable-password-auth) DISABLE_PW="true"; shift ;;
+    --pairing-mode) PAIRING_MODE="true"; shift ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
   esac
 done
 
-if [[ -z "$HOST" || -z "$BIN" || -z "$SERVER_URL" || -z "$PUBLIC_BASE_URL" || -z "$TOKEN" ]]; then
-  echo "Required: --host, --bin, --server-url, --public-base-url, --token" >&2
+if [[ "$PAIRING_MODE" == "true" ]]; then
+  if [[ -z "$HOST" || -z "$BIN" ]]; then
+    echo "Required with --pairing-mode: --host, --bin" >&2
+    exit 1
+  fi
+elif [[ -z "$HOST" || -z "$BIN" || -z "$SERVER_URL" || -z "$PUBLIC_BASE_URL" || -z "$TOKEN" ]]; then
+  echo "Required: --host, --bin, --server-url, --public-base-url, --token (or use --pairing-mode)" >&2
   exit 1
 fi
 if [[ ! -f "$BIN" ]]; then
@@ -77,9 +88,13 @@ echo "==> 3. Uploading static agent binary & config.json (chmod 0600)..."
 # LX06 dropbear has no sftp-server: force legacy scp protocol.
 scp -O $SSH_OPTS "$BIN" "root@$HOST:/data/xiaoagent/agent.new"
 
-TMP_CFG=$(mktemp)
-trap 'rm -f "$TMP_CFG"' EXIT
-cat > "$TMP_CFG" <<EOF
+if [[ "$PAIRING_MODE" == "true" ]]; then
+  echo "    pairing mode: removing any existing config.json so the agent starts unprovisioned"
+  run_ssh 'rm -f /data/xiaoagent/config.json'
+else
+  TMP_CFG=$(mktemp)
+  trap 'rm -f "$TMP_CFG"' EXIT
+  cat > "$TMP_CFG" <<EOF
 {
   "server_url": "$SERVER_URL",
   "token": "$TOKEN",
@@ -89,13 +104,14 @@ cat > "$TMP_CFG" <<EOF
   "log_file": "/tmp/xiaoagent.log"
 }
 EOF
-scp -O $SSH_OPTS "$TMP_CFG" "root@$HOST:/data/xiaoagent/config.json"
+  scp -O $SSH_OPTS "$TMP_CFG" "root@$HOST:/data/xiaoagent/config.json"
+fi
 
 echo "==> 4. Installing supervise /data/init.sh (waits on wlan0 IPv4, logs to /tmp, cleans open-xiaoai)..."
 run_ssh '
   mv /data/xiaoagent/agent.new /data/xiaoagent/agent
   chmod 755 /data/xiaoagent/agent
-  chmod 600 /data/xiaoagent/config.json
+  [ -f /data/xiaoagent/config.json ] && chmod 600 /data/xiaoagent/config.json
 
   # Backup old /data/init.sh once if not already ours
   if [ -f /data/init.sh ] && ! grep -q "xiaoagent" /data/init.sh; then

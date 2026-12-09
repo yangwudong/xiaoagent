@@ -1,0 +1,11 @@
+#!/bin/sh
+# Test stub for the LX06 `ubus` CLI. Records TTS text so tests can "hear" the pairing code.
+if [ "$1" = "call" ] && [ "$2" = "mibrain" ] && [ "$3" = "text_to_speech" ]; then
+  printf '%s\n' "$4" >> "${XA_TTS_LOG:-/tmp/xa-tts.log}"
+  echo '{"code":0}'; exit 0
+fi
+if [ "$1" = "call" ] && [ "$2" = "mediaplayer" ] && [ "$3" = "player_get_play_status" ]; then
+  echo '{"code":0,"info":"{ \"status\": 0, \"volume\": 20, \"loop_type\": 0 }"}'; exit 0
+fi
+if [ "$1" = "listen" ]; then exec sleep 3600; fi
+echo '{"code":0}'

@@ -113,6 +113,7 @@ export type ReqMessage =
   | { type: "req"; id: string; cmd: "tts"; params: TtsParams }
   | { type: "req"; id: string; cmd: "mute_guard"; params: MuteGuardParams }
   | { type: "req"; id: string; cmd: "restart_aivs"; params: EmptyParams }
+  | { type: "req"; id: string; cmd: "unpair"; params: EmptyParams }
 ;
 
 export interface ResMessage {

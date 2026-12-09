@@ -303,6 +303,10 @@ async function favoriteCurrent(dev: DeviceWithPlayer) {
                         <dd class="text-right tabular-nums text-slate-200">
                           {{ dev.player.telemetry?.lastResolveMs != null ? `${dev.player.telemetry.lastResolveMs} ms` : '—' }}
                         </dd>
+                        <dt class="text-slate-500">通道加密</dt>
+                        <dd class="text-right" :class="dev.player.telemetry?.secure ? 'text-emerald-400' : 'text-amber-300'">
+                          {{ dev.player.telemetry?.secure == null ? '—' : dev.player.telemetry.secure ? 'wss · 证书钉扎' : 'ws 明文' }}
+                        </dd>
                         <dt class="text-slate-500">连接来源</dt>
                         <dd class="truncate text-right text-slate-300">{{ dev.player.telemetry?.remoteIp || '—' }}</dd>
                         <dt class="text-slate-500">Agent / Proto</dt>

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import cookie from '@fastify/cookie';
@@ -23,6 +24,9 @@ import { PlayerManager } from './player/manager.js';
 import { CircuitBreakerManager } from './resolver/circuit-breaker.js';
 import { MusicResolver } from './resolver/index.js';
 import { CoverResolver } from './resolver/cover.js';
+import https from 'node:https';
+import { PairError, PairingSession, scanSubnet } from './pairing/client.js';
+import { loadOrCreateServerTls } from './pairing/tls.js';
 import { SpectrumAnalyzer } from './stream/spectrum.js';
 import { SourceHost } from './sources/host.js';
 import { AudioFileCache } from './stream/cache.js';
@@ -197,6 +201,56 @@ export async function buildApp(
     socket.destroy();
   });
 
+  // ---- ADR-006: pinned-TLS listener for agents (wss) ----
+  const agentTls = loadOrCreateServerTls(config.dataDir);
+  let agentTlsServer: https.Server | null = null;
+  if (config.agentTlsPort && config.agentTlsPort > 0) {
+    agentTlsServer = https.createServer({ key: agentTls.keyPem, cert: agentTls.certPem, minVersion: 'TLSv1.3' }, (_req, res) => {
+      res.writeHead(404).end();
+    });
+    agentTlsServer.on('upgrade', (req, socket, head) => {
+      if ((req.url ?? '').split('?')[0] === '/agent/ws') {
+        gateway.handleUpgrade(req, socket, head, true);
+        return;
+      }
+      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+      socket.destroy();
+    });
+    agentTlsServer.on('tlsClientError', () => {
+      /* scanners / wrong pins */
+    });
+    await new Promise<void>((resolve, reject) => {
+      agentTlsServer!.once('error', reject);
+      agentTlsServer!.listen(config.agentTlsPort, config.host, () => resolve());
+    });
+    const addr = agentTlsServer.address();
+    logger.info('server', `agent wss listener on :${typeof addr === 'object' && addr ? addr.port : config.agentTlsPort} (cert sha256 ${agentTls.fingerprint.slice(0, 16)}…)`);
+  }
+  const agentWssUrl = () => {
+    const host = new URL(config.publicBaseUrl).hostname;
+    const addr = agentTlsServer?.address();
+    const listenPort = typeof addr === 'object' && addr ? addr.port : config.agentTlsPort;
+    const port = config.agentTlsPublicPort || listenPort;
+    return `wss://${host}:${port}/agent/ws`;
+  };
+
+  // ---- ADR-006: LAN scan + PAKE pairing ----
+  const pairingSessions = new Map<string, { session: PairingSession; createdAt: number }>();
+  const PAIRING_TTL_MS = 120_000;
+  const purgePairing = () => {
+    for (const [id, p] of pairingSessions) {
+      if (Date.now() - p.createdAt > PAIRING_TTL_MS) {
+        p.session.close();
+        pairingSessions.delete(id);
+      }
+    }
+  };
+  const defaultScanSubnet = () => {
+    const host = new URL(config.publicBaseUrl).hostname;
+    const m = /^(\d+)\.(\d+)\.(\d+)\.\d+$/.exec(host);
+    return m ? `${m[1]}.${m[2]}.${m[3]}.0/24` : null;
+  };
+
   // ---- Exempt public endpoints (ADR-001 §3) ----
 
   app.get('/healthz', async () => ({
@@ -338,10 +392,22 @@ export async function buildApp(
   );
 
   app.delete<{ Params: { deviceId: string } }>('/api/devices/:deviceId', async (req, reply) => {
+    // ADR-006: an online agent forgets its pairing and returns to pairing mode (best effort).
+    const adapter = gateway.getAdapter(req.params.deviceId);
+    let unpaired = false;
+    if (adapter?.isOnline()) {
+      unpaired = await adapter.unpair().then(
+        () => true,
+        (e: Error) => {
+          logger.warn("pairing", `unpair ${req.params.deviceId} failed: ${e.message}`);
+          return false;
+        }
+      );
+    }
     playerManager.removeSession(req.params.deviceId);
     const deleted = db.deleteDevice(req.params.deviceId);
     if (!deleted) return reply.code(404).send({ error: '设备不存在' });
-    return { ok: true };
+    return { ok: true, unpaired };
   });
 
   // ---- Playback & Queue API ----
@@ -514,6 +580,86 @@ export async function buildApp(
       }
     }
   );
+
+  // ---- Pairing API (ADR-006) — admin-auth guarded like all /api/* ----
+
+  app.get('/api/pairing/info', async () => ({
+    defaultSubnet: defaultScanSubnet(),
+    certSha256: agentTls.fingerprint,
+    certNotAfter: agentTls.notAfter,
+    wssUrl: agentTlsServer ? agentWssUrl() : null,
+  }));
+
+  app.post<{ Body: { subnet?: string } }>('/api/pairing/scan', async (req, reply) => {
+    const subnet = (req.body?.subnet ?? defaultScanSubnet() ?? '').trim();
+    if (!subnet) return reply.code(400).send({ error: '无法推断网段，请手动填写（如 192.168.1.0/24）' });
+    try {
+      const t0 = Date.now();
+      const found = await scanSubnet(subnet, { port: config.pairPort || undefined });
+      return { subnet, elapsedMs: Date.now() - t0, speakers: found.map(({ xiaoagent: _x, v: _v, ...rest }) => rest) };
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+
+  app.post<{ Body: { ip?: string } }>('/api/pairing/start', async (req, reply) => {
+    purgePairing();
+    if (!agentTlsServer) return reply.code(409).send({ error: '未启用 Agent TLS 监听（AGENT_TLS_PORT），无法零接触配对' });
+    const ip = (req.body?.ip ?? '').trim();
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return reply.code(400).send({ error: '请输入音箱的 IPv4 地址' });
+    if (pairingSessions.size >= 4) return reply.code(429).send({ error: '同时进行的配对过多，请稍后再试' });
+    const session = new PairingSession(ip, 'XiaoAgent', config.pairPort || undefined);
+    try {
+      const hello = await session.open();
+      const pairingId = crypto.randomBytes(12).toString('base64url');
+      pairingSessions.set(pairingId, { session, createdAt: Date.now() });
+      return { pairingId, speaker: { ip, model: hello.model, snTail: hello.snTail, agent: hello.agent, rom: hello.rom } };
+    } catch (e) {
+      session.close();
+      return reply.code(e instanceof PairError && e.code === 'E_UNREACHABLE' ? 404 : 400).send({ error: (e as Error).message });
+    }
+  });
+
+  app.post<{ Body: { pairingId?: string; code?: string; name?: string } }>('/api/pairing/confirm', async (req, reply) => {
+    purgePairing();
+    const entry = pairingSessions.get(req.body?.pairingId ?? '');
+    if (!entry) return reply.code(410).send({ error: '配对会话已过期，请重新开始' });
+    pairingSessions.delete(req.body!.pairingId!); // one code, one attempt
+    const name = (req.body?.name ?? '').trim().slice(0, 32) || '小爱音箱';
+    const code = (req.body?.code ?? '').replace(/\D/g, '');
+    let created: { id: string } | null = null;
+    try {
+      const result = await entry.session.submitCode(code, () => {
+        const { device, plaintextToken } = db.createDevice(name, initialSettings.defaultQualityPref);
+        created = { id: device.id };
+        playerManager.ensureSession(device.id);
+        return {
+          server_url: agentWssUrl(),
+          public_base_url: config.publicBaseUrl,
+          token: plaintextToken,
+          cert_sha256: agentTls.fingerprint,
+          device_id: device.id,
+        };
+      });
+      logger.info('pairing', `paired ${entry.session.ip} (${result.model}, agent v${result.agent}) as ${created!.id}`);
+      return { ok: true, deviceId: created!.id };
+    } catch (e) {
+      // Bundle may have been built but not acknowledged: drop the half-created device.
+      if (created) {
+        playerManager.removeSession((created as { id: string }).id);
+        db.deleteDevice((created as { id: string }).id);
+      }
+      const code = e instanceof PairError ? e.code : 'E_PROTOCOL';
+      return reply.code(code === 'E_BAD_CODE' ? 403 : 400).send({ error: (e as Error).message, code });
+    }
+  });
+
+  app.post<{ Body: { pairingId?: string } }>('/api/pairing/cancel', async (req) => {
+    const entry = pairingSessions.get(req.body?.pairingId ?? '');
+    entry?.session.close();
+    if (req.body?.pairingId) pairingSessions.delete(req.body.pairingId);
+    return { ok: true };
+  });
 
   // ---- Search API ----
 
@@ -815,6 +961,8 @@ export async function buildApp(
   cleanupTimer.unref();
 
   const shutdown = async () => {
+    for (const p of pairingSessions.values()) p.session.close();
+    await new Promise<void>((r) => (agentTlsServer ? agentTlsServer.close(() => r()) : r()));
     clearInterval(cleanupTimer);
     playerManager.disposeAll();
     gateway.close();

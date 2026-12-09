@@ -200,6 +200,8 @@ pub enum RpcCommand {
     MuteGuard(MuteGuardParams),
     #[serde(rename = "restart_aivs")]
     RestartAivs(EmptyParams),
+    #[serde(rename = "unpair")]
+    Unpair(EmptyParams),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

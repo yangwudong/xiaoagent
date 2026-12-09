@@ -11,6 +11,12 @@ export interface ServerConfig {
   allowPrivateNetworkDefault: boolean;
   webDistDir: string | null;
   localTestAudioDir: string | null;
+  /** ADR-006: TLS listener for agent wss (0 disables). Container port; map it in compose. */
+  agentTlsPort?: number;
+  /** Host-side port agents dial for wss (defaults to agentTlsPort; differs when docker maps ports). */
+  agentTlsPublicPort?: number;
+  /** Speaker pairing port to scan/dial (ADR-006: 58099; overridable for tests). */
+  pairPort?: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -49,5 +55,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     allowPrivateNetworkDefault: env.ALLOW_PRIVATE_NETWORK === 'true',
     webDistDir: env.WEB_DIST_DIR ? path.resolve(env.WEB_DIST_DIR) : null,
     localTestAudioDir: env.LOCAL_TEST_AUDIO_DIR ? path.resolve(env.LOCAL_TEST_AUDIO_DIR) : null,
+    agentTlsPort: parsePort(env.AGENT_TLS_PORT, 3443),
+    agentTlsPublicPort: parsePort(env.AGENT_TLS_PUBLIC_PORT, parsePort(env.AGENT_TLS_PORT, 3443)),
+    pairPort: parsePort(env.PAIR_PORT, 58099),
   };
+}
+
+function parsePort(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0 || n > 65535) throw new Error(`Invalid port: ${raw}`);
+  return n;
 }

@@ -39,11 +39,15 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
-      - name: Run server tests (incl. Node 26 --permission sandbox & FakeAgent E2E)
-        run: pnpm test
+      - name: Run Rust speaker-agent unit tests (incl. CPace RFC vectors) + build host agent
+        run: |
+          cargo test --manifest-path packages/speaker-agent/Cargo.toml
+          cargo build --manifest-path packages/speaker-agent/Cargo.toml
 
-      - name: Run Rust speaker-agent unit tests
-        run: cargo test --manifest-path packages/speaker-agent/Cargo.toml
+      - name: Run server tests (incl. sandbox, FakeAgent E2E, real Rust<->Node pairing E2E)
+        run: pnpm test
+        env:
+          XA_REQUIRE_AGENT_E2E: '1'
 
   build-docker:
     name: Build & Push Docker Image (GHCR linux/amd64)
@@ -107,6 +111,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ${{ matrix.cc_pkg }} musl-tools
+          # ring (TLS + PAKE crypto) compiles C/asm for the target
+          echo "CC_aarch64_unknown_linux_musl=${{ matrix.linker }}" >> "$GITHUB_ENV"
 
       - name: Add Rust target
         run: rustup target add ${{ matrix.target }}

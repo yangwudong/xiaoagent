@@ -304,6 +304,17 @@
             "cmd": { "const": "restart_aivs" },
             "params": { "$ref": "#/$defs/EmptyParams" }
           }
+        },
+        {
+          "type": "object",
+          "required": ["type", "id", "cmd", "params"],
+          "description": "ADR-006: forget pairing (delete config.json) and restart into pairing mode.",
+          "properties": {
+            "type": { "const": "req" },
+            "id": { "type": "string", "minLength": 1 },
+            "cmd": { "const": "unpair" },
+            "params": { "$ref": "#/$defs/EmptyParams" }
+          }
         }
       ]
     },
