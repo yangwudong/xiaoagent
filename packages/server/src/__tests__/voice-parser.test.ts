@@ -124,4 +124,25 @@ describe('Voice Utterance Parser (ADR-004 §2.2 table)', () => {
     expect(parsed[3]?.isCloudPlay).toBe(true);
     expect(parsed[4]?.isDialogFinish).toBe(true);
   });
+
+  it('routes 「请…」 to ai_chat (ADR-007) but keeps music/control first and passes everything else', () => {
+    const on = { activeControl: false, aiPrefix: '请' };
+    expect(parseVoiceUtterance('小爱同学，请问为什么天空是蓝色的', on)).toMatchObject({
+      intent: 'ai_chat',
+      arg: '问为什么天空是蓝色的',
+    });
+    expect(parseVoiceUtterance('请帮我算一下三百乘以四十二', on)).toMatchObject({ intent: 'ai_chat', arg: '帮我算一下三百乘以四十二' });
+    // music still wins even with the polite prefix
+    expect(parseVoiceUtterance('请播放歌曲晴天', on)).toMatchObject({ intent: 'play_song', arg: '晴天' });
+    // no prefix -> native XiaoAi (weather, volume, smart home)
+    expect(parseVoiceUtterance('今天天气怎么样', on)).toBeNull();
+    expect(parseVoiceUtterance('把音量调到16%', on)).toBeNull();
+    // bare prefix / AI disabled -> pass through
+    expect(parseVoiceUtterance('请', on)).toBeNull();
+    expect(parseVoiceUtterance('请问为什么', { activeControl: false })).toBeNull();
+    // partial ASR pre-mute fires on the prefix only when AI is enabled
+    expect(shouldPreMuteOnPartial('小爱同学请', { aiPrefix: '请' })).toBe(false);
+    expect(shouldPreMuteOnPartial('请问', { aiPrefix: '请' })).toBe(true);
+    expect(shouldPreMuteOnPartial('请问', {})).toBe(false);
+  });
 });

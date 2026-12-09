@@ -186,7 +186,8 @@ export type VoiceIntentType =
   | 'resume'
   | 'stop'
   | 'loop_mode'
-  | 'favorite';
+  | 'favorite'
+  | 'ai_chat';
 
 export interface VoiceRuleRecord {
   id: string;

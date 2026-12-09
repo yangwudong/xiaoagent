@@ -77,7 +77,8 @@ export type PlayerEvent =
   | { type: 'CLOUD_SPEAK_OR_PLAY_IN_DIALOG'; dialogId: string; isCloudPlay: boolean; now: number }
   | { type: 'CLOSE_PROTECTION_WINDOW'; restoreMute: boolean }
   | { type: 'SET_RESTARTING_AIVS'; active: boolean }
-  | { type: 'PREEMPTED_TIMEOUT'; now: number };
+  | { type: 'PREEMPTED_TIMEOUT'; now: number }
+  | { type: 'AI_SUSPEND'; now: number };
 
 export type PlayerEffect =
   | { type: 'RESOLVE_AND_PUSH_CURRENT'; epoch: number; audioId: string; isFallback?: boolean }
@@ -920,6 +921,25 @@ export function reducePlayer(
         };
       }
       return { state: next, effects };
+    }
+
+    case 'AI_SUSPEND': {
+      // ADR-007: 花卷 is about to stop the player (to silence XiaoAi's own reply). Remember where
+      // our track was so PREEMPTED_TIMEOUT can re-push the same stream and seek back afterwards.
+      if (!state.activeControl || !state.currentAudioId || !state.queue[state.currentIndex]) {
+        return { state, effects };
+      }
+      if (state.phase !== 'playing' && state.phase !== 'preempted') return { state, effects };
+      const pos =
+        state.phase === 'playing' && state.positionUpdatedAt > 0
+          ? state.positionMs + Math.max(0, event.now - state.positionUpdatedAt)
+          : state.phase === 'preempted'
+            ? state.preemptedPositionMs
+            : state.positionMs;
+      return {
+        state: { ...state, phase: 'preempted', preemptedPositionMs: Math.max(0, pos) },
+        effects,
+      };
     }
 
     case 'PREEMPTED_TIMEOUT': {

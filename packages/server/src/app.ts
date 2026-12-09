@@ -24,6 +24,7 @@ import { PlayerManager } from './player/manager.js';
 import { CircuitBreakerManager } from './resolver/circuit-breaker.js';
 import { MusicResolver } from './resolver/index.js';
 import { CoverResolver } from './resolver/cover.js';
+import { loadAiConfig, type AiConfig } from './ai/huajuan.js';
 import https from 'node:https';
 import { PairError, PairingSession, scanSubnet } from './pairing/client.js';
 import { loadOrCreateServerTls } from './pairing/tls.js';
@@ -49,7 +50,7 @@ export interface AppContext {
 
 export async function buildApp(
   config: ServerConfig,
-  opts: { dbPath?: string; startSources?: boolean; logger?: boolean } = {}
+  opts: { dbPath?: string; startSources?: boolean; logger?: boolean; ai?: AiConfig | null } = {}
 ): Promise<AppContext> {
   const logger = createLogger({ enabled: opts.logger ?? false });
   const dbPath = opts.dbPath ?? path.join(config.dataDir, 'xiaoagent.db');
@@ -73,6 +74,7 @@ export async function buildApp(
   );
   const resolver = new MusicResolver(db, sourceHost, circuitBreaker);
   const coverResolver = new CoverResolver(db);
+  const aiConfig = opts.ai !== undefined ? opts.ai : loadAiConfig();
   const spectrumAnalyzer = new SpectrumAnalyzer();
 
   const audioCache = new AudioFileCache(
@@ -136,9 +138,17 @@ export async function buildApp(
     resolver,
     streamProxy,
     config.publicBaseUrl,
-    hasWebSubscribers
+    hasWebSubscribers,
+    aiConfig,
+    (m) => logger.info('ai', m)
   );
   playerManagerRef = playerManager;
+  logger.info(
+    'ai',
+    aiConfig
+      ? `AI 花卷 enabled: model=${aiConfig.model} fallback=${aiConfig.fallbackModel ?? '-'} prefix=「${aiConfig.triggerPrefix}」 search=${aiConfig.tavilyApiKey ? 'tavily' : 'off'}`
+      : 'AI 花卷 disabled (set AI_BASE_URL + AI_API_KEY)'
+  );
 
   const broadcastWeb = (event: WebWsEvent) => {
     const payload = JSON.stringify(event);

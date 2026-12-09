@@ -12,6 +12,8 @@ export interface ParsedVoiceCommand {
 
 export interface ParseVoiceOptions {
   activeControl: boolean;
+  /** ADR-007: utterances starting with this prefix (after the wake word) go to the AI. Unset = AI off. */
+  aiPrefix?: string;
   looseMode?: boolean;
   looseBlacklist?: string[];
   customRules?: VoiceRuleRecord[];
@@ -108,6 +110,17 @@ export function parseVoiceUtterance(
       requiresActive: true,
       normalized: controlNorm,
     };
+  }
+
+  // ADR-007: a polite prefix in front of a music command is still a music command ("请播放晴天").
+  if (opts.aiPrefix && contentNorm.startsWith(opts.aiPrefix)) {
+    const rest = contentNorm.slice(opts.aiPrefix.length).trim();
+    if (rest) {
+      const music = parseVoiceUtterance(rest, { ...opts, aiPrefix: undefined, customRules: undefined });
+      if (music && !music.requiresActive) return music;
+      return { intent: 'ai_chat', arg: rest, requiresActive: false, normalized: contentNorm };
+    }
+    return null;
   }
 
   // 2. Content intents (exact priority order from ADR-004 §2.2)
@@ -234,10 +247,14 @@ export interface ParsedInstruction {
  */
 export function shouldPreMuteOnPartial(
   rawPartial: string,
-  opts: { looseMode?: boolean; looseBlacklist?: string[] }
+  opts: { looseMode?: boolean; looseBlacklist?: string[]; aiPrefix?: string }
 ): boolean {
   const norm = normalizeForContent(rawPartial);
   if (!norm) return false;
+  // ADR-007: silence XiaoAi's own answer as soon as the AI prefix is heard (needs >=1 char after it).
+  if (opts.aiPrefix && norm.startsWith(opts.aiPrefix) && norm.length > opts.aiPrefix.length) {
+    return true;
+  }
   const blacklist = opts.looseBlacklist ?? DEFAULT_LOOSE_BLACKLIST;
   if (blacklist.some((kw) => kw && norm.includes(kw))) return false;
 

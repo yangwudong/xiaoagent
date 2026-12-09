@@ -56,6 +56,7 @@ export const INTENT_LABELS: Record<VoiceIntentType, string> = {
   stop: '停止',
   loop_mode: '切换模式',
   favorite: '收藏',
+  ai_chat: '花卷',
 };
 
 export const ALERT_ICON = CircleExclamationPoint;

@@ -8,6 +8,7 @@ import type { DeviceGateway } from '../device/gateway.js';
 import type { MusicResolver } from '../resolver/index.js';
 import type { StreamProxy } from '../stream/proxy.js';
 import { SpeakerSession } from './session.js';
+import type { AiConfig } from '../ai/huajuan.js';
 
 export class PlayerManager {
   private sessions = new Map<string, SpeakerSession>();
@@ -20,7 +21,9 @@ export class PlayerManager {
     private readonly resolver: MusicResolver,
     private readonly streamProxy: StreamProxy,
     private readonly publicBaseUrl: string,
-    private readonly hasWebSubscribers?: () => boolean
+    private readonly hasWebSubscribers?: () => boolean,
+    private readonly ai: AiConfig | null = null,
+    private readonly log?: (m: string) => void
   ) {
     for (const dev of db.listDevices()) {
       this.ensureSession(dev.id);
@@ -50,6 +53,8 @@ export class PlayerManager {
       streamProxy: this.streamProxy,
       publicBaseUrl: this.publicBaseUrl,
       hasWebSubscribers: this.hasWebSubscribers,
+      ai: this.ai,
+      log: this.log,
       onPlayerUpdate: (id, snapshot) => {
         for (const cb of this.playerUpdateListeners) cb(id, snapshot);
       },

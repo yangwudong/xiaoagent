@@ -19,6 +19,7 @@ export interface FakeAgentOptions {
   initialStatus?: DeviceStatus;
   allowRestartAivs?: boolean;
   autoEmitPlayingOnPlayMusic?: boolean;
+  simulateTtsPlayback?: boolean;
 }
 
 /**
@@ -34,6 +35,7 @@ export class FakeAgent {
   public lastError: { code: string; message: string } | null = null;
   public muteGuardActive = false;
   public savedVolume: number | null = null;
+  public readonly ttsLog: string[] = [];
 
   constructor(private readonly opts: FakeAgentOptions) {
     this.bootId = opts.bootId ?? crypto.randomBytes(8).toString('hex');
@@ -128,6 +130,11 @@ export class FakeAgent {
         data = { ...this.status };
         break;
       case 'tts':
+        this.ttsLog.push(req.params.text);
+        // Like LX06: TTS plays for a while, then play_status 0 is broadcast.
+        if (this.opts.simulateTtsPlayback) {
+          setTimeout(() => this.emitPlayStatus({ ...this.status, status: 0 }), 30);
+        }
         break;
       case 'mute_guard':
         if (req.params.on) {

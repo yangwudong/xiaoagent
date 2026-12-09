@@ -12,6 +12,8 @@ import type { DeviceAdapter } from '../device/adapter.js';
 import type { MusicResolver } from '../resolver/index.js';
 import { isHighConfidenceMatch } from '../resolver/matcher.js';
 import type { StreamProxy } from '../stream/proxy.js';
+import { AiConversation } from '../ai/conversation.js';
+import type { AiConfig } from '../ai/huajuan.js';
 import {
   parseVoiceUtterance,
   parseXiaoaiInstruction,
@@ -39,6 +41,9 @@ export interface SessionDeps {
   streamProxy: StreamProxy;
   publicBaseUrl: string;
   hasWebSubscribers?: () => boolean;
+  /** ADR-007: AI chat config (null = feature off; 「请…」 passes through to XiaoAi). */
+  ai?: AiConfig | null;
+  log?: (m: string) => void;
   onPlayerUpdate: (deviceId: string, snapshot: PlayerSnapshot) => void;
   onVoiceLog: (log: VoiceLogRecord) => void;
 }
@@ -70,6 +75,11 @@ export class SpeakerSession {
   private preMutedDialogId: string | null = null;
   private lastResolveMs: number | null = null;
   private unsubscribers: Array<() => void> = [];
+  private ai: AiConversation | null = null;
+  /** XiaoAi dialog id currently answered by 花卷 (its own Speak/Play for this dialog is suppressed). */
+  private aiDialogId: string | null = null;
+  /** True while 花卷 is talking: play_status events are TTS playback, not music (ADR-007). */
+  private aiSpeaking = false;
 
   constructor(
     private device: DeviceRow,
@@ -84,6 +94,19 @@ export class SpeakerSession {
     });
     this.state.online = deps.adapter.isOnline();
     this.attachAdapterListeners();
+    if (deps.ai) {
+      this.ai = new AiConversation(deps.ai, deps.adapter, {
+        // Music was suspended (phase=preempted) right before 花卷 started; resume re-pushes + seeks.
+        isOurMusicPlaying: () => this.state.phase === 'preempted' && this.state.activeControl,
+        setSpeaking: (on) => {
+          this.aiSpeaking = on;
+        },
+        pauseMusic: async () => {},
+        resumeMusic: () =>
+          this.enqueue(() => this.dispatch({ type: 'PREEMPTED_TIMEOUT', now: Date.now() })),
+        log: (m) => deps.log?.(`[ai:${device.id}] ${m}`),
+      });
+    }
   }
 
   getDeviceId(): string {
@@ -176,6 +199,7 @@ export class SpeakerSession {
 
     this.unsubscribers.push(
       adapter.onPlayStatus((status) => {
+        if (this.aiSpeaking) return;
         void this.enqueue(() => this.dispatch({ type: 'PLAY_STATUS_EVENT', status, now: Date.now() }));
       })
     );
@@ -308,9 +332,15 @@ export class SpeakerSession {
     // Preempted 10s fallback resume timer (ADR-004 §4.2)
     if (next.phase === 'preempted' && prevPhase !== 'preempted') {
       if (this.preemptedTimer) clearTimeout(this.preemptedTimer);
-      this.preemptedTimer = setTimeout(() => {
+      const fire = () => {
+        // While 花卷 is talking, keep the music suspended; it resumes when the answer ends.
+        if (this.aiSpeaking) {
+          this.preemptedTimer = setTimeout(fire, 1000);
+          return;
+        }
         void this.enqueue(() => this.dispatch({ type: 'PREEMPTED_TIMEOUT', now: Date.now() }));
-      }, PREEMPTED_TIMEOUT_MS);
+      };
+      this.preemptedTimer = setTimeout(fire, PREEMPTED_TIMEOUT_MS);
     } else if (next.phase !== 'preempted' && this.preemptedTimer) {
       clearTimeout(this.preemptedTimer);
       this.preemptedTimer = null;
@@ -518,6 +548,12 @@ export class SpeakerSession {
     if (!parsed) return;
     const now = Date.now();
 
+    // ADR-007: XiaoAi's own cloud reply for a dialog we handed to 花卷 must not talk over us.
+    if ((parsed.isSpeak || parsed.isCloudPlay) && this.aiDialogId && parsed.dialogId === this.aiDialogId) {
+      void this.deps.adapter.stop().catch(() => {});
+      return;
+    }
+
     // Track Speak / Cloud Play inside active protection window
     if (parsed.isSpeak || parsed.isCloudPlay) {
       await this.enqueue(() =>
@@ -530,6 +566,8 @@ export class SpeakerSession {
       );
       return;
     }
+
+    if (parsed.isDialogFinish && this.aiSpeaking) return;
 
     if (parsed.isDialogFinish) {
       if (this.preMutedDialogId && this.preMutedDialogId === parsed.dialogId) {
@@ -560,6 +598,7 @@ export class SpeakerSession {
         shouldPreMuteOnPartial(parsed.partialAsrText, {
           looseMode: latestDev.looseMode,
           looseBlacklist: settings.looseModeBlacklist,
+          aiPrefix: this.deps.ai?.triggerPrefix,
         })
       ) {
         this.preMutedDialogId = parsed.dialogId;
@@ -575,11 +614,15 @@ export class SpeakerSession {
     const settings = this.deps.db.getSettings();
     const customRules = this.deps.db.listVoiceRules();
 
+    // A new final utterance means the user spoke again: stop any AI answer still talking.
+    this.ai?.interrupt();
+
     const matched = parseVoiceUtterance(parsed.finalAsrText, {
       activeControl: this.state.activeControl,
       looseMode: latestDevice.looseMode,
       looseBlacklist: settings.looseModeBlacklist,
       customRules,
+      aiPrefix: this.deps.ai?.triggerPrefix,
     });
 
     const logRec = this.deps.db.addVoiceLog({
@@ -613,6 +656,26 @@ export class SpeakerSession {
 
     if (this.preMutedDialogId === parsed.dialogId) {
       this.preMutedDialogId = null;
+    }
+
+    // ADR-007: 「小爱同学，请…」 -> 花卷. Keep XiaoAi silent (its own answer/TTS) while we talk.
+    if (matched.intent === 'ai_chat' && this.ai) {
+      const ai = this.ai;
+      const dialogId = parsed.dialogId || null;
+      this.aiDialogId = dialogId;
+      if (this.preMutedDialogId === parsed.dialogId) this.preMutedDialogId = null;
+      // Freeze the music state machine first: the stop below would otherwise read as an
+      // interruption. Our track (if any) is remembered as preempted and resumed after the answer.
+      this.aiSpeaking = true;
+      await this.enqueue(() => this.dispatch({ type: 'AI_SUSPEND', now: Date.now() }));
+      // Mute + stop XiaoAi's own reply, then restore volume before 花卷 speaks.
+      await this.deps.adapter.muteGuard(true, 2500).catch(() => {});
+      await this.deps.adapter.stop().catch(() => {});
+      await this.deps.adapter.muteGuard(false).catch(() => {});
+      void ai.ask(matched.arg).finally(() => {
+        if (this.aiDialogId === dialogId) this.aiDialogId = null;
+      });
+      return;
     }
 
     // Handle control intents (active gate already checked)
