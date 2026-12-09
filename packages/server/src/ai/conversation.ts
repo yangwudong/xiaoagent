@@ -29,6 +29,11 @@ export class AiConversation {
     private readonly hooks: AiTurnHooks
   ) {}
 
+  /** True once 花卷 has started speaking the current answer (XiaoAi suppression must stop then). */
+  get speaking(): boolean {
+    return Boolean(this.current?.speech.started);
+  }
+
   /** A new XiaoAi dialog started: stop talking (the user is speaking again). */
   interrupt() {
     if (!this.current) return;

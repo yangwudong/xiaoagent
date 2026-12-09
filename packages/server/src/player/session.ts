@@ -549,8 +549,10 @@ export class SpeakerSession {
     const now = Date.now();
 
     // ADR-007: XiaoAi's own cloud reply for a dialog we handed to 花卷 must not talk over us.
+    // Once our own TTS has started, a `stop` would cancel it (firmware cancel_tts), and the late
+    // SpeakStream chunks of the cancelled cloud reply do not restart playback (measured), so ignore.
     if ((parsed.isSpeak || parsed.isCloudPlay) && this.aiDialogId && parsed.dialogId === this.aiDialogId) {
-      void this.deps.adapter.stop().catch(() => {});
+      if (!this.ai?.speaking) void this.deps.adapter.stop().catch(() => {});
       return;
     }
 
