@@ -17,6 +17,8 @@ const SKIP_FILES = new Set(['thumbs.db', 'desktop.ini']);
 const MIN_DURATION_SEC = 3;
 const MIN_SIZE = 4096;
 const PROBE_CONCURRENCY = 4;
+/** Bump when probe rules change: previously skipped files get re-probed once. */
+const PROBE_VERSION = 2;
 
 export interface MediaRootStatus {
   id: string;
@@ -76,7 +78,13 @@ export const probeAudio: Prober = async (absPath) => {
   try {
     const m = await parseFile(absPath, { skipCovers: true, duration: false });
     const f = m.format;
-    if (!f.container || !f.duration || f.duration < MIN_DURATION_SEC) return null;
+    let duration = f.duration;
+    // CBR mp3 without a Xing/Info header: no duration from the header alone; estimate size*8/bitrate.
+    if (!duration && f.container && f.bitrate) {
+      const { size } = await fs.stat(absPath);
+      duration = (size * 8) / f.bitrate;
+    }
+    if (!f.container || !duration || duration < MIN_DURATION_SEC) return null;
     const clean = (s: string | undefined) => {
       const t = s?.replace(/\u0000/g, '').trim();
       return t && !/^www\.|\.com$/i.test(t) ? t.slice(0, 200) : null; // drop "www.yousheng8.com" ad tags
@@ -84,7 +92,7 @@ export const probeAudio: Prober = async (absPath) => {
     return {
       container: f.container ?? null,
       codec: f.codec ?? null,
-      durationSec: Math.round(f.duration * 10) / 10,
+      durationSec: Math.round(duration * 10) / 10,
       bitrate: f.bitrate ? Math.round(f.bitrate) : null,
       title: clean(m.common.title),
       artist: clean(m.common.artist),
@@ -126,6 +134,10 @@ export class MediaLibrary {
        ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, path = excluded.path`
     );
     for (const r of roots) upsert.run(r.id, r.kind, r.path);
+    if (this.db.getSettingRaw('media_probe_version') !== String(PROBE_VERSION)) {
+      this.db.db.prepare('DELETE FROM media_skipped').run();
+      this.db.setSettingRaw('media_probe_version', String(PROBE_VERSION));
+    }
   }
 
   /** Scan 30s after start, then every 6h. */

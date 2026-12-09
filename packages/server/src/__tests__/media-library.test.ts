@@ -19,12 +19,12 @@ if (!hasFfmpeg && process.env.XA_REQUIRE_FFMPEG === '1') {
   throw new Error('ffmpeg is required for media library tests (XA_REQUIRE_FFMPEG=1)');
 }
 
-function tone(file: string, seconds: number, tags: Record<string, string> = {}, fmt = 'mp3') {
+function tone(file: string, seconds: number, tags: Record<string, string> = {}, fmt = 'mp3', extra: string[] = []) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const meta = Object.entries(tags).flatMap(([k, v]) => ['-metadata', `${k}=${v}`]);
   execFileSync(
     'ffmpeg',
-    ['-v', 'error', '-f', 'lavfi', '-i', `sine=frequency=440:duration=${seconds}`, '-ac', '1', '-b:a', '32k', ...meta, '-f', fmt === 'm4a' ? 'ipod' : 'mp3', file],
+    ['-v', 'error', '-f', 'lavfi', '-i', `sine=frequency=440:duration=${seconds}`, '-ac', '1', '-b:a', '32k', ...meta, ...extra, '-f', fmt === 'm4a' ? 'ipod' : 'mp3', file],
     { stdio: 'ignore' }
   );
 }
@@ -57,6 +57,10 @@ describe.skipIf(!hasFfmpeg)('MediaLibrary scan (ADR-009)', () => {
     tone(path.join(music, 'Car', '周杰伦 - 晴天.mp3'), 4);
     tone(path.join(audio, '单田芳', '三侠剑', '001.mp3'), 4, { album: '三侠剑' });
     tone(path.join(audio, '单田芳', '三侠剑', '002.mp3'), 4, { album: '三侠剑' });
+    // CBR mp3 without Xing header (real case: 田连元/书剑恩仇录/029.mp3)
+    tone(path.join(audio, '田连元', '书剑恩仇录', '029.mp3'), 6, {}, 'mp3', ['-write_xing', '0']);
+    // zero-filled "mp3" (real case: Alan Walker - Alone.mp3)
+    fs.writeFileSync(path.join(music, 'Alan Walker - Alone.mp3'), Buffer.alloc(64 * 1024));
     tone(path.join(audio, '车哥', '车哥侃车', '马自达阿特兹的故事.m4a'), 4, {}, 'm4a');
     // mp3 without extension (real case: 超品相师/1884.三个赌约)
     tone(path.join(audio, '超品相师', '1884.三个赌约'), 4);
@@ -88,14 +92,15 @@ describe.skipIf(!hasFfmpeg)('MediaLibrary scan (ADR-009)', () => {
   it('indexes real audio by content and skips junk', async () => {
     await lib.scanAll();
     const roots = Object.fromEntries(lib.listRoots().map((r) => [r.id, r]));
-    expect(roots.music).toMatchObject({ online: true, fileCount: 2, skippedCount: 1 });
-    expect(roots.audio).toMatchObject({ online: true, fileCount: 4, skippedCount: 3 });
+    expect(roots.music).toMatchObject({ online: true, fileCount: 2, skippedCount: 2 });
+    expect(roots.audio).toMatchObject({ online: true, fileCount: 5, skippedCount: 3 });
     const all = db.db.prepare('SELECT rel_path, title, artist, album, duration_sec FROM media_files ORDER BY rel_path').all() as Array<{ rel_path: string }>;
     expect(all.map((r) => r.rel_path)).toEqual([
       'Car/周杰伦 - 晴天.mp3',
       '单田芳/三侠剑/001.mp3',
       '单田芳/三侠剑/002.mp3',
       '汪峰 - 怒放的生命.mp3',
+      '田连元/书剑恩仇录/029.mp3',
       '超品相师/1884.三个赌约',
       '车哥/车哥侃车/马自达阿特兹的故事.m4a',
     ]);
