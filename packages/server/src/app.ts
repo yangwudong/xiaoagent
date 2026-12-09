@@ -31,6 +31,7 @@ import https from 'node:https';
 import { PairError, PairingSession, scanSubnet } from './pairing/client.js';
 import { loadOrCreateServerTls } from './pairing/tls.js';
 import { SpectrumAnalyzer } from './stream/spectrum.js';
+import { MediaLibrary } from './media/library.js';
 import { SourceHost } from './sources/host.js';
 import { AudioFileCache } from './stream/cache.js';
 import { StreamProxy } from './stream/proxy.js';
@@ -46,13 +47,14 @@ export interface AppContext {
   streamProxy: StreamProxy;
   playerManager: PlayerManager;
   audioCache: AudioFileCache;
+  media: MediaLibrary;
   generatedInitialPassword: string | null;
   shutdown: () => Promise<void>;
 }
 
 export async function buildApp(
   config: ServerConfig,
-  opts: { dbPath?: string; startSources?: boolean; logger?: boolean; ai?: AiConfig | null } = {}
+  opts: { dbPath?: string; startSources?: boolean; logger?: boolean; ai?: AiConfig | null; mediaScanSchedule?: boolean } = {}
 ): Promise<AppContext> {
   let aiStoreRef: AiConfigStore | null = null;
   const logger = createLogger({
@@ -102,6 +104,9 @@ export async function buildApp(
     if (imported === 'env-ignored') logger.info('ai', 'AI config is managed in the Web UI; AI_* environment variables are ignored');
   }
   const spectrumAnalyzer = new SpectrumAnalyzer();
+  // ADR-009: local media library (read-only roots)
+  const media = new MediaLibrary(db, config.mediaRoots ?? [], (m) => logger.info('media', m));
+  if (opts.mediaScanSchedule ?? opts.startSources !== false) media.startSchedule();
 
   const audioCache = new AudioFileCache(
     path.join(config.dataDir, 'cache'),
@@ -1019,6 +1024,19 @@ export async function buildApp(
     return result;
   });
 
+  // ---- Local media library (ADR-009) ----
+  app.get('/api/media/status', async () => ({ roots: media.listRoots(), scan: media.getProgress() }));
+
+  app.post('/api/media/scan', async () => {
+    void media.scanAll().catch((e: Error) => logger.warn('media', `scan failed: ${e.message}`));
+    return { scan: media.getProgress() };
+  });
+
+  app.get<{ Querystring: { q?: string; kind?: string; limit?: string } }>('/api/media/search', async (req) => {
+    const kind = req.query.kind === 'music' || req.query.kind === 'audio' ? req.query.kind : undefined;
+    return { files: media.search(req.query.q ?? '', { kind, limit: Number(req.query.limit) || 30 }) };
+  });
+
   app.post('/api/cache/clear', async () => {
     await audioCache.clear();
     db.purgeExpiredUrlCache();
@@ -1054,6 +1072,7 @@ export async function buildApp(
     for (const p of pairingSessions.values()) p.session.close();
     await new Promise<void>((r) => (agentTlsServer ? agentTlsServer.close(() => r()) : r()));
     clearInterval(cleanupTimer);
+    media.stop();
     playerManager.disposeAll();
     gateway.close();
     for (const c of webWss.clients) c.close();
@@ -1074,6 +1093,7 @@ export async function buildApp(
     streamProxy,
     playerManager,
     audioCache,
+    media,
     generatedInitialPassword: generatedPassword,
     shutdown,
   };

@@ -17,6 +17,28 @@ export interface ServerConfig {
   agentTlsPublicPort?: number;
   /** Speaker pairing port to scan/dial (ADR-006: 58099; overridable for tests). */
   pairPort?: number;
+  /** ADR-009: read-only local media roots, from MEDIA_ROOTS="music:/media/music,audio:/media/audio". */
+  mediaRoots?: MediaRootConfig[];
+}
+
+export interface MediaRootConfig {
+  id: string;
+  kind: 'music' | 'audio';
+  path: string;
+}
+
+export function parseMediaRoots(raw: string | undefined): MediaRootConfig[] {
+  if (!raw?.trim()) return [];
+  const seen = new Set<string>();
+  return raw.split(',').map((entry) => {
+    const m = /^\s*(music|audio)\s*:\s*(\/.+?)\s*$/.exec(entry);
+    if (!m) throw new Error(`Invalid MEDIA_ROOTS entry "${entry}" (expected music:/abs/path or audio:/abs/path)`);
+    const p = path.resolve(m[2]);
+    let id = path.basename(p) || m[1];
+    while (seen.has(id)) id += '_';
+    seen.add(id);
+    return { id, kind: m[1] as 'music' | 'audio', path: p };
+  });
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -58,6 +80,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     agentTlsPort: parsePort(env.AGENT_TLS_PORT, 3443),
     agentTlsPublicPort: parsePort(env.AGENT_TLS_PUBLIC_PORT, parsePort(env.AGENT_TLS_PORT, 3443)),
     pairPort: parsePort(env.PAIR_PORT, 58099),
+    mediaRoots: parseMediaRoots(env.MEDIA_ROOTS),
   };
 }
 

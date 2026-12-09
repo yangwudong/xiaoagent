@@ -238,6 +238,67 @@ export class AppDatabase {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_voice_logs_time ON voice_logs(created_at DESC);
+
+      -- ADR-009: local media library (read-only roots, incremental scan)
+      CREATE TABLE IF NOT EXISTS media_roots (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        path TEXT NOT NULL,
+        online INTEGER NOT NULL DEFAULT 0,
+        file_count INTEGER NOT NULL DEFAULT 0,
+        skipped_count INTEGER NOT NULL DEFAULT 0,
+        total_bytes INTEGER NOT NULL DEFAULT 0,
+        last_scan_at INTEGER,
+        last_scan_ms INTEGER,
+        last_error TEXT
+      );
+      CREATE TABLE IF NOT EXISTS media_files (
+        id TEXT PRIMARY KEY,
+        root_id TEXT NOT NULL,
+        rel_path TEXT NOT NULL,
+        dir TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        mtime_ms INTEGER NOT NULL,
+        container TEXT,
+        codec TEXT,
+        duration_sec REAL,
+        bitrate INTEGER,
+        title TEXT,
+        artist TEXT,
+        album TEXT,
+        track_no INTEGER,
+        seen_at INTEGER NOT NULL,
+        UNIQUE(root_id, rel_path)
+      );
+      CREATE INDEX IF NOT EXISTS idx_media_files_dir ON media_files(root_id, dir);
+      -- skipped (non-audio / broken) files are remembered by fingerprint so rescans stay cheap
+      CREATE TABLE IF NOT EXISTS media_skipped (
+        root_id TEXT NOT NULL,
+        rel_path TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        mtime_ms INTEGER NOT NULL,
+        seen_at INTEGER NOT NULL,
+        PRIMARY KEY (root_id, rel_path)
+      );
+      CREATE VIRTUAL TABLE IF NOT EXISTS media_files_fts USING fts5(
+        title, artist, album, dir, file_name,
+        content='media_files', content_rowid='rowid', tokenize='trigram'
+      );
+      CREATE TRIGGER IF NOT EXISTS media_files_ai AFTER INSERT ON media_files BEGIN
+        INSERT INTO media_files_fts(rowid, title, artist, album, dir, file_name)
+        VALUES (new.rowid, new.title, new.artist, new.album, new.dir, new.file_name);
+      END;
+      CREATE TRIGGER IF NOT EXISTS media_files_ad AFTER DELETE ON media_files BEGIN
+        INSERT INTO media_files_fts(media_files_fts, rowid, title, artist, album, dir, file_name)
+        VALUES ('delete', old.rowid, old.title, old.artist, old.album, old.dir, old.file_name);
+      END;
+      CREATE TRIGGER IF NOT EXISTS media_files_au AFTER UPDATE ON media_files BEGIN
+        INSERT INTO media_files_fts(media_files_fts, rowid, title, artist, album, dir, file_name)
+        VALUES ('delete', old.rowid, old.title, old.artist, old.album, old.dir, old.file_name);
+        INSERT INTO media_files_fts(rowid, title, artist, album, dir, file_name)
+        VALUES (new.rowid, new.title, new.artist, new.album, new.dir, new.file_name);
+      END;
     `);
 
     // Ensure default "我喜欢的音乐" favorites playlist exists
