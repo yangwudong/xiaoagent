@@ -92,6 +92,7 @@ export async function buildApp(
         model: opts.ai.model,
         fallbackModel: opts.ai.fallbackModel,
         triggerPrefix: opts.ai.triggerPrefix,
+        ...(opts.ai.roleName ? { roleName: opts.ai.roleName } : {}),
         ...(opts.ai.tavilyApiKey ? { tavilyKey: opts.ai.tavilyApiKey } : {}),
       });
     }
@@ -172,8 +173,8 @@ export async function buildApp(
     logger.info(
       'ai',
       cfg
-        ? `AI 花卷 enabled: model=${cfg.model} fallback=${cfg.fallbackModel ?? '-'} prefix=「${cfg.triggerPrefix}」 search=${cfg.tavilyApiKey ? 'tavily' : 'off'}`
-        : `AI 花卷 disabled${aiStore.view().error ? ` (${aiStore.view().error})` : ' (configure it in Web UI → 设置 → AI 花卷)'}`
+        ? `AI enabled: role=「${cfg.roleName}」 model=${cfg.model} fallback=${cfg.fallbackModel ?? '-'} prefix=「${cfg.triggerPrefix}」 search=${cfg.tavilyApiKey ? 'tavily' : 'off'}`
+        : `AI disabled${aiStore.view().error ? ` (${aiStore.view().error})` : ' (configure it in Web UI → 设置 → AI 设置)'}`
     );
   logAiState(aiStore.get());
   aiStore.onChange(logAiState);
@@ -969,7 +970,7 @@ export async function buildApp(
     settings: db.updateSettings(req.body ?? {}),
   }));
 
-  // ---- AI 花卷 config (ADR-008) ----
+  // ---- AI config (ADR-008) ----
   // Changing keys or the base URL (where the stored key is sent) requires the admin password.
   const aiPwFailures: number[] = [];
   const checkAiPassword = (password: unknown): string | null => {

@@ -14,6 +14,7 @@ interface AiConfigView {
   model: string;
   fallbackModel: string | null;
   triggerPrefix: string;
+  roleName: string;
   apiKey: MaskedSecret;
   tavilyKey: MaskedSecret;
   active: boolean;
@@ -24,7 +25,7 @@ interface AiConfigView {
 const emit = defineEmits<{ notify: [msg: string, isError?: boolean] }>();
 
 const cfg = ref<AiConfigView | null>(null);
-const form = ref({ baseUrl: '', model: '', fallbackModel: '', triggerPrefix: '', apiKey: '', tavilyKey: '' });
+const form = ref({ baseUrl: '', model: '', fallbackModel: '', triggerPrefix: '', roleName: '', apiKey: '', tavilyKey: '' });
 const clearApiKey = ref(false);
 const clearTavilyKey = ref(false);
 const password = ref('');
@@ -40,6 +41,7 @@ function fill(v: AiConfigView) {
     model: v.model,
     fallbackModel: v.fallbackModel ?? '',
     triggerPrefix: v.triggerPrefix,
+    roleName: v.roleName,
     apiKey: '',
     tavilyKey: '',
   };
@@ -71,7 +73,8 @@ const dirty = computed(() => {
     touchesSecrets.value ||
     form.value.model.trim() !== c.model ||
     (form.value.fallbackModel.trim() || null) !== c.fallbackModel ||
-    form.value.triggerPrefix.trim() !== c.triggerPrefix
+    form.value.triggerPrefix.trim() !== c.triggerPrefix ||
+    form.value.roleName.trim() !== c.roleName
   );
 });
 
@@ -96,6 +99,7 @@ async function save() {
     model: form.value.model,
     fallbackModel: form.value.fallbackModel.trim() || null,
     triggerPrefix: form.value.triggerPrefix,
+    roleName: form.value.roleName,
   };
   if (form.value.apiKey.trim()) patch.apiKey = form.value.apiKey.trim();
   if (form.value.tavilyKey.trim()) patch.tavilyKey = form.value.tavilyKey.trim();
@@ -106,7 +110,7 @@ async function save() {
 }
 
 async function toggleEnabled(on: boolean) {
-  if (await put({ enabled: on })) emit('notify', on ? '花卷已开启' : '花卷已关闭');
+  if (await put({ enabled: on })) emit('notify', on ? 'AI 对话已开启' : 'AI 对话已关闭');
 }
 
 async function test() {
@@ -133,16 +137,16 @@ async function test() {
   <section class="card space-y-3 p-4">
     <div class="flex items-start justify-between gap-3">
       <div>
-        <h3 class="card-title"><Sparkles /> AI 花卷</h3>
+        <h3 class="card-title"><Sparkles /> AI 设置</h3>
         <p class="section-hint mt-0.5">
-          说「小爱同学，{{ cfg?.triggerPrefix || '请' }}…」由花卷回答；不带前缀仍由小爱处理。OpenAI 兼容接口。
+          说「小爱同学，{{ cfg?.triggerPrefix || '请' }}…」由「{{ cfg?.roleName || '花卷' }}」回答；不带前缀仍由小爱处理。OpenAI 兼容接口。
         </p>
       </div>
       <ToggleSwitch
         v-if="cfg"
         :model-value="cfg.enabled"
         size="sm"
-        label="启用花卷"
+        label="启用 AI 对话"
         :disabled="saving"
         @update:model-value="toggleEnabled"
       />
@@ -156,7 +160,7 @@ async function test() {
       >
         <CircleX v-if="cfg.error" class="size-3.5" />
         <CircleCheck v-else-if="cfg.active" class="size-3.5" />
-        {{ cfg.error ?? (cfg.active ? `运行中 · ${cfg.model}` : cfg.enabled ? '未生效：请填写 Base URL 和 Key' : '已关闭') }}
+        {{ cfg.error ?? (cfg.active ? `运行中 · 「${cfg.roleName}」 · ${cfg.model}` : cfg.enabled ? '未生效：请填写 Base URL 和 Key' : '已关闭') }}
       </div>
 
       <form class="space-y-2.5" autocomplete="off" @submit.prevent="save">
@@ -204,11 +208,18 @@ async function test() {
           <option v-for="m in models" :key="m" :value="m" />
         </datalist>
 
-        <div class="grid gap-2 sm:grid-cols-[6rem_1fr]">
+        <div class="grid gap-2 sm:grid-cols-2">
+          <div>
+            <label class="field-label">角色名</label>
+            <input v-model="form.roleName" class="input" maxlength="12" placeholder="花卷" />
+          </div>
           <div>
             <label class="field-label">触发前缀</label>
-            <input v-model="form.triggerPrefix" class="input text-center" maxlength="4" />
+            <input v-model="form.triggerPrefix" class="input" maxlength="4" placeholder="请" />
           </div>
+        </div>
+
+        <div>
           <div>
             <label class="field-label">Tavily Key（联网搜索，可空）</label>
             <div class="flex gap-2">

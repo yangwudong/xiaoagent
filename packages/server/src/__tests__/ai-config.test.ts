@@ -141,7 +141,17 @@ describe('AI config API (ADR-008)', () => {
     expect(r.statusCode).toBe(400);
   });
 
-  it('can disable 花卷 without the password', async () => {
+  it('role name is configurable without the password and validated', async () => {
+    expect((await ctx.app.inject({ method: 'GET', url: '/api/ai/config', headers: { cookie } })).json().config.roleName).toBe('花卷');
+    const r = await put({ roleName: ' 豆包 ' });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().config.roleName).toBe('豆包');
+    expect((await put({ roleName: '' })).statusCode).toBe(400);
+    expect((await put({ roleName: '一二三四五六七八九十一二三' })).statusCode).toBe(400);
+    expect((await put({ roleName: '花「卷」' })).statusCode).toBe(400);
+  });
+
+  it('can disable AI without the password', async () => {
     const r = await put({ enabled: false });
     expect(r.json().config.active).toBe(false);
   });

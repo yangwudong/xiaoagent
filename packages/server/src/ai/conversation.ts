@@ -3,7 +3,7 @@
  * TTS sentences, keep a short per-speaker context, resume music afterwards.
  */
 import type { DeviceAdapter } from '../device/adapter.js';
-import { answer, type AiConfig, type ChatMessage } from './huajuan.js';
+import { answer, DEFAULT_ROLE_NAME, type AiConfig, type ChatMessage } from './huajuan.js';
 import { SpeechQueue } from './speech-queue.js';
 
 const CONTEXT_TTL_MS = 5 * 60 * 1000;
@@ -79,7 +79,7 @@ export class AiConversation {
     } catch (e) {
       if (!abort.signal.aborted) {
         this.hooks.log(`ai failed: ${(e as Error).message}`);
-        speech.say('花卷这会儿脑子短路了，稍后再问我吧。');
+        speech.say(`${this.cfg()?.roleName || DEFAULT_ROLE_NAME}这会儿脑子短路了，稍后再问我吧。`);
         await speech.idle();
       }
     } finally {

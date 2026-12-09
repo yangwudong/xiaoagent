@@ -67,6 +67,7 @@ describe('花卷 AI chat (ADR-007)', () => {
     expect(p).toContain('不要 markdown');
     expect(p).toContain('要不要细说');
     expect(p).toContain('2026');
+    expect(personaPrompt(new Date(), '', '豆包')).toContain('你叫「豆包」');
   });
 
   it('splits streamed text into speakable sentences early and strips markdown/urls/emoji', () => {

@@ -11,7 +11,11 @@ export interface AiConfig {
   fallbackModel: string | null;
   triggerPrefix: string;
   tavilyApiKey: string | null;
+  /** Name the assistant answers to (persona). Default 「花卷」. */
+  roleName?: string;
 }
+
+export const DEFAULT_ROLE_NAME = '花卷';
 
 export type ChatMessage =
   | { role: 'system' | 'user'; content: string }
@@ -46,9 +50,9 @@ export function loadAiConfig(env: NodeJS.ProcessEnv = process.env): AiConfig | n
   };
 }
 
-export function personaPrompt(now: Date, extra = ''): string {
+export function personaPrompt(now: Date, extra = '', roleName = DEFAULT_ROLE_NAME): string {
   const date = now.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'full', timeStyle: 'short' });
-  return `你叫「花卷」，住在这家人的小爱音箱里，是他们的知心好友——不是客服，也不是搜索引擎。
+  return `你叫「${roleName}」，住在这家人的小爱音箱里，是他们的知心好友——不是客服，也不是搜索引擎。
 性格：犀利、带点小傲娇；内心温柔、愿意撑腰；干练，废话少。
 
 你的原则：
@@ -263,7 +267,7 @@ export interface AnswerOptions {
  */
 export async function answer(cfg: AiConfig, opts: AnswerOptions): Promise<string> {
   const messages: ChatMessage[] = [
-    { role: 'system', content: personaPrompt(opts.now ?? new Date()) },
+    { role: 'system', content: personaPrompt(opts.now ?? new Date(), '', cfg.roleName || DEFAULT_ROLE_NAME) },
     ...opts.history,
     { role: 'user', content: opts.question },
   ];

@@ -1,5 +1,5 @@
 /**
- * AI 花卷 config editable from the Web UI (ADR-008).
+ * AI assistant config editable from the Web UI (ADR-008).
  *
  * - Stored in the settings table (`ai_config`); API keys encrypted with AES-256-GCM under a
  *   per-install master key in `data/secret.key` (0600, generated on first use).
@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AppDatabase } from '../db/index.js';
-import { DEFAULT_FALLBACK_MODEL, DEFAULT_MODEL, loadAiConfig, type AiConfig } from './huajuan.js';
+import { DEFAULT_FALLBACK_MODEL, DEFAULT_MODEL, DEFAULT_ROLE_NAME, loadAiConfig, type AiConfig } from './huajuan.js';
 
 const SETTING_KEY = 'ai_config';
 const ENC_PREFIX = 'v1:';
@@ -21,6 +21,7 @@ interface StoredAiConfig {
   model: string;
   fallbackModel: string | null;
   triggerPrefix: string;
+  roleName?: string;
   apiKeyEnc: string | null;
   tavilyKeyEnc: string | null;
   updatedAt: number;
@@ -37,6 +38,7 @@ export interface AiConfigView {
   model: string;
   fallbackModel: string | null;
   triggerPrefix: string;
+  roleName: string;
   apiKey: MaskedSecret;
   tavilyKey: MaskedSecret;
   /** Effective state: enabled AND base URL AND key present AND decryptable. */
@@ -52,6 +54,7 @@ export interface AiConfigPatch {
   model?: string;
   fallbackModel?: string | null;
   triggerPrefix?: string;
+  roleName?: string;
   /** New key; omit to keep the stored one. */
   apiKey?: string;
   clearApiKey?: boolean;
@@ -110,7 +113,7 @@ export class AiConfigStore {
     return 'imported';
   }
 
-  /** Effective runtime config (null = 花卷 off). Cached; refreshed on every update. */
+  /** Effective runtime config (null = AI off). Cached; refreshed on every update. */
   get(): AiConfig | null {
     if (!this.cache) this.cache = this.resolve();
     return this.cache.cfg;
@@ -141,6 +144,7 @@ export class AiConfigStore {
       model: st?.model ?? DEFAULT_MODEL,
       fallbackModel: st ? st.fallbackModel : DEFAULT_FALLBACK_MODEL,
       triggerPrefix: st?.triggerPrefix ?? '请',
+      roleName: st?.roleName || DEFAULT_ROLE_NAME,
       apiKey: keyView(st?.apiKeyEnc ?? null, 'apiKey'),
       tavilyKey: keyView(st?.tavilyKeyEnc ?? null, 'tavilyKey'),
       active: Boolean(resolved.cfg),
@@ -164,6 +168,9 @@ export class AiConfigStore {
     }
     const prefix = patch.triggerPrefix !== undefined ? patch.triggerPrefix.trim() : (cur?.triggerPrefix ?? '请');
     if (!prefix || prefix.length > 4) throw new Error('触发前缀需为 1–4 个字');
+    const roleName =
+      patch.roleName !== undefined ? patch.roleName.trim() : cur?.roleName || DEFAULT_ROLE_NAME;
+    if (!roleName || roleName.length > 12 || /[「」"`\n\r]/.test(roleName)) throw new Error('角色名需为 1–12 个字，且不含引号');
     const model = patch.model !== undefined ? patch.model.trim() : (cur?.model ?? DEFAULT_MODEL);
     if (!model) throw new Error('主模型不能为空');
     const fallback =
@@ -186,6 +193,7 @@ export class AiConfigStore {
       model,
       fallbackModel: fallback,
       triggerPrefix: prefix,
+      roleName,
       apiKeyEnc: keyField(patch.apiKey, patch.clearApiKey, cur?.apiKeyEnc ?? null, 'apiKey'),
       tavilyKeyEnc: keyField(patch.tavilyKey, patch.clearTavilyKey, cur?.tavilyKeyEnc ?? null, 'tavilyKey'),
       updatedAt: Date.now(),
@@ -210,6 +218,7 @@ export class AiConfigStore {
         model: st.model,
         fallbackModel: st.fallbackModel,
         triggerPrefix: st.triggerPrefix,
+        roleName: st.roleName || DEFAULT_ROLE_NAME,
         tavilyApiKey: tavily,
       },
       error: st.tavilyKeyEnc && !tavily ? 'Tavily Key 无法解密，请重新填写' : null,
