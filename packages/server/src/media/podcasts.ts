@@ -123,6 +123,43 @@ async function feedFromAppleUrl(url: string): Promise<{ feedUrl: string; appleId
   return feedUrl ? { feedUrl, appleId: m[1] } : null;
 }
 
+/**
+ * Apple's own episode directory for a show (iTunes lookup, max 200 newest). Used when the
+ * publisher's RSS refuses server fetches (小宇宙-hosted feeds): Apple lists the same episodes with
+ * their public enclosure URLs, which stream fine from the NAS.
+ */
+export async function feedFromAppleEpisodes(appleId: string): Promise<ParsedFeed> {
+  const body = JSON.parse(
+    await fetchText(`https://itunes.apple.com/lookup?id=${encodeURIComponent(appleId)}&entity=podcastEpisode&limit=200&country=cn`, 10_000, 10 * 1024 * 1024)
+  ) as { results?: Array<Record<string, unknown>> };
+  const rows = body.results ?? [];
+  const show = rows.find((r) => r.wrapperType === 'track' || r.kind === 'podcast');
+  const episodes: ParsedFeed['episodes'] = [];
+  for (const r of rows) {
+    if (r.wrapperType !== 'podcastEpisode') continue;
+    const url = typeof r.episodeUrl === 'string' ? r.episodeUrl : null;
+    if (!url || !/^https?:\/\//.test(url)) continue;
+    const ts = typeof r.releaseDate === 'string' ? Date.parse(r.releaseDate) : Number.NaN;
+    episodes.push({
+      guid: String(r.episodeGuid ?? r.trackId ?? url).slice(0, 500),
+      title: String(r.trackName ?? '未命名单集').slice(0, 300),
+      pubTs: Number.isFinite(ts) ? ts : null,
+      url,
+      mime: typeof r.episodeContentType === 'string' ? `audio/${r.episodeFileExtension ?? 'mpeg'}` : null,
+      durationSec: typeof r.trackTimeMillis === 'number' ? Math.round(r.trackTimeMillis / 1000) : null,
+      size: null,
+    });
+  }
+  if (!show && episodes.length === 0) throw new Error('Apple 播客目录里没有这档节目');
+  return {
+    title: String(show?.collectionName ?? show?.trackName ?? '未命名播客').slice(0, 200),
+    author: typeof show?.artistName === 'string' ? show.artistName : null,
+    imageUrl: typeof show?.artworkUrl600 === 'string' ? show.artworkUrl600 : null,
+    description: null,
+    episodes,
+  };
+}
+
 const podcastId = (feedUrl: string) => 'pod_' + crypto.createHash('sha256').update(feedUrl).digest('base64url').slice(0, 16);
 const episodeId = (pid: string, guid: string) => 'pe_' + crypto.createHash('sha256').update(`${pid}\0${guid}`).digest('base64url').slice(0, 20);
 
@@ -214,7 +251,8 @@ export class PodcastService {
   /** Subscribe by RSS URL or Apple Podcasts page URL. Fetches the feed immediately. */
   async subscribe(input: { feedUrl?: string; appleId?: string; title?: string }): Promise<PodcastSubscription> {
     try {
-      return await this.subscribeOnce(input);
+      // With a title we can still look for another public RSS; keep Apple's episode list as the last resort.
+      return await this.subscribeOnce(input, Boolean(input.title));
     } catch (e) {
       // 小宇宙-hosted feeds refuse server fetches; the same show is often listed again on Apple with
       // another publisher feed (喜马拉雅 / 荔枝 / 自建). Try those before giving up.
@@ -225,18 +263,19 @@ export class PodcastService {
       );
       for (const alt of alts) {
         try {
-          const sub = await this.subscribeOnce({ feedUrl: alt.feedUrl!, appleId: alt.appleId });
+          const sub = await this.subscribeOnce({ feedUrl: alt.feedUrl!, appleId: alt.appleId }, true);
           this.log(`podcast: 「${title}」 小宇宙 feed blocked, using ${alt.feedUrl}`);
           return sub;
         } catch {
           // next
         }
       }
+      if (input.appleId) return this.subscribeOnce(input);
       throw new Error(`${(e as Error).message}；也没找到这档节目的其他公开 RSS`);
     }
   }
 
-  private async subscribeOnce(input: { feedUrl?: string; appleId?: string }): Promise<PodcastSubscription> {
+  private async subscribeOnce(input: { feedUrl?: string; appleId?: string }, rssOnly = false): Promise<PodcastSubscription> {
     let feedUrl = input.feedUrl?.trim() ?? '';
     let appleId = input.appleId?.trim() || null;
     if (!feedUrl && appleId) {
@@ -253,7 +292,7 @@ export class PodcastService {
       throw new Error('小宇宙链接暂不支持直接订阅：请在 Apple 播客里搜索同名节目，或粘贴它的 RSS 地址');
     }
     if (!/^https?:\/\//i.test(feedUrl)) throw new Error('请填写 RSS 地址（http/https）');
-    const feed = parsePodcastFeed(await fetchText(feedUrl, 20_000, MAX_FEED_BYTES, this.allowPrivate()));
+    const feed = await this.loadFeed(feedUrl, appleId, rssOnly);
     if (feed.episodes.length === 0) throw new Error('订阅里没有可播放的音频单集');
     const id = podcastId(feedUrl);
     this.db.db
@@ -280,11 +319,28 @@ export class PodcastService {
     return ok;
   }
 
+  /**
+   * RSS first; when the publisher blocks servers (小宇宙) and the show is in Apple's directory,
+   * fall back to Apple's episode list. When `rssOnly`, the RSS error is thrown as is.
+   */
+  private async loadFeed(feedUrl: string, appleId: string | null, rssOnly = false): Promise<ParsedFeed> {
+    try {
+      return parsePodcastFeed(await fetchText(feedUrl, 20_000, MAX_FEED_BYTES, this.allowPrivate()));
+    } catch (e) {
+      if (!appleId || rssOnly) throw e;
+      const feed = await feedFromAppleEpisodes(appleId).catch(() => null);
+      if (!feed || feed.episodes.length === 0) throw e;
+      this.log(`podcast: RSS ${feedUrl} unavailable (${(e as Error).message}); using Apple directory (${feed.episodes.length} episodes)`);
+      return feed;
+    }
+  }
+
   async refresh(id: string): Promise<void> {
     const p = this.get(id);
     if (!p) throw new Error('播客不存在');
     try {
-      const feed = parsePodcastFeed(await fetchText(p.feedUrl, 20_000, MAX_FEED_BYTES, this.allowPrivate()));
+      const appleId = (this.db.db.prepare('SELECT apple_id FROM podcasts WHERE id = ?').get(id) as { apple_id: string | null } | undefined)?.apple_id ?? null;
+      const feed = await this.loadFeed(p.feedUrl, appleId);
       this.db.db
         .prepare('UPDATE podcasts SET title = ?, author = ?, image_url = ?, last_fetch_at = ?, last_error = NULL WHERE id = ?')
         .run(feed.title, feed.author, feed.imageUrl, Date.now(), id);

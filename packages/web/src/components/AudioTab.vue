@@ -299,7 +299,7 @@ const isCurrentEpisode = (e: AudioEpisode) => openAlbum.value?.progress?.episode
               <div class="truncate font-medium text-slate-100">{{ r.title }}</div>
               <div class="truncate text-slate-500">
                 {{ r.author }}{{ r.episodeCount ? ` · ${r.episodeCount} 期` : '' }}{{ r.genre ? ` · ${r.genre}` : '' }}
-                <span v-if="r.feedUrl && /xyzfm\.space/.test(r.feedUrl)" class="text-amber-300/80"> · 小宇宙托管（订阅时自动找替代 RSS）</span>
+                <span v-if="r.feedUrl && /xyzfm\.space/.test(r.feedUrl)" class="text-amber-300/80"> · 小宇宙托管（自动改用其他 RSS 或 Apple 目录）</span>
               </div>
             </div>
             <span v-if="r.feedUrl && subscribedFeeds.has(r.feedUrl)" class="chip chip-ok text-[11px]"><CircleCheck /> 已订阅</span>
@@ -308,7 +308,7 @@ const isCurrentEpisode = (e: AudioEpisode) => openAlbum.value?.progress?.episode
               class="btn btn-secondary btn-sm shrink-0"
               :disabled="!r.feedUrl || subscribing !== null"
               :title="r.feedUrl ? r.feedUrl : '该节目没有公开 RSS'"
-              @click="subscribe({ feedUrl: r.feedUrl!, title: r.title }, r.appleId)"
+              @click="subscribe({ feedUrl: r.feedUrl!, title: r.title, appleId: r.appleId }, r.appleId)"
             >
               <LoaderCircle v-if="subscribing === r.appleId" class="animate-spin" /><Plus v-else />
               {{ r.feedUrl ? '订阅' : '无 RSS' }}
@@ -321,7 +321,7 @@ const isCurrentEpisode = (e: AudioEpisode) => openAlbum.value?.progress?.episode
             <LoaderCircle v-if="subscribing === 'rss'" class="animate-spin" /><Plus v-else /> 订阅
           </button>
         </form>
-        <p class="text-[11px] text-slate-500">小宇宙的 RSS 不允许服务器抓取：在这里搜同名节目即可（多数节目在 Apple 播客也有）。</p>
+        <p class="text-[11px] text-slate-500">小宇宙托管的 RSS 不允许服务器抓取：会先找同名节目的其他公开 RSS，没有就用 Apple 播客目录里的单集（最多最近 200 期）。</p>
       </div>
     </div>
 

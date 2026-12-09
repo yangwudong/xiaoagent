@@ -9,7 +9,8 @@ import {
   splitEpisodeSuffix,
 } from '../media/episodes.js';
 import { parseSongFileName } from '../media/local-music.js';
-import { parsePodcastFeed } from '../media/podcasts.js';
+import { feedFromAppleEpisodes, parsePodcastFeed } from '../media/podcasts.js';
+import { vi } from 'vitest';
 import { parseAudioRequest } from '../voice/parser.js';
 
 describe('episode parsing (real NAS file names)', () => {
@@ -116,5 +117,38 @@ describe('podcast RSS', () => {
 
   it('rejects non-RSS documents', () => {
     expect(() => parsePodcastFeed('<html><body>403</body></html>')).toThrow(/RSS/);
+  });
+});
+
+describe('Apple directory fallback (小宇宙-hosted feeds block servers)', () => {
+  it('builds episodes from iTunes lookup entity=podcastEpisode', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: [
+            { wrapperType: 'track', kind: 'podcast', collectionName: '不如进厂', artistName: '智韬', artworkUrl600: 'https://img/x.jpg' },
+            {
+              wrapperType: 'podcastEpisode',
+              trackName: 'vol.30 工厂里的AI课',
+              episodeUrl: 'https://dts-api.xiaoyuzhoufm.com/track/a/b/media.xyzcdn.net/a/c.m4a',
+              releaseDate: '2026-02-27T03:38:08Z',
+              trackTimeMillis: 3501000,
+              episodeGuid: '69a10fe8',
+              episodeFileExtension: 'm4a',
+              episodeContentType: 'audio',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+    try {
+      const feed = await feedFromAppleEpisodes('1742352077');
+      expect(feed).toMatchObject({ title: '不如进厂', author: '智韬', imageUrl: 'https://img/x.jpg' });
+      expect(feed.episodes[0]).toMatchObject({ guid: '69a10fe8', title: 'vol.30 工厂里的AI课', durationSec: 3501 });
+      expect(String(spy.mock.calls[0][0])).toContain('entity=podcastEpisode');
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

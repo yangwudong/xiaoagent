@@ -91,5 +91,9 @@ ADR-009 建好了本地媒体索引。有声内容（评书、相声、小说、
 
 **M5 播客**（`media/podcasts.ts`）
 - 搜索用 iTunes Search API（`country=cn`），按标准 RSS 订阅（fast-xml-parser），每 3 小时刷新；单集按发布时间从新到旧排列。
+- **兜底：Apple 播客目录**（2026-12-10 补充，用户反馈「不如进厂」的链接添加失败）：
+  - 现象：节目只在小宇宙托管，RSS 被拒，Apple 上也没有其他 RSS。
+  - 做法：改用 iTunes lookup `entity=podcastEpisode`，最多取最近 200 期。Apple 给的音频地址（`dts-api.xiaoyuzhoufm.com` → `media.xyzcdn.net`）从 NAS 可以正常 206 拉流。
+  - 刷新时也走同样的兜底。顺序是：原 RSS → 同名节目的其他公开 RSS → Apple 目录。
 - 小宇宙托管的 RSS 会被拒绝抓取：订阅时用同名节目在 Apple 上找其他公开 RSS 代替（实测「忽左忽右」自动换成了喜马拉雅的 RSS，587 期）。找不到时明确报错（例如「岩中花述」）。网页解析的适配器暂不做。
 - 订阅地址经过 SSRF 守卫，内网地址跟随「允许内网」开关。音频直接通过 `/s/:token` 代理转发，不落地。
