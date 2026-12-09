@@ -243,7 +243,9 @@ async fn handle_session(
     let responder = CpaceResponder::new(code.as_bytes(), &ci, &sid)?;
 
     // Out-of-band channel: the human hears the code from THIS speaker.
-    let spoken = format!("XiaoAgent 配对码 {}", pair_keys::spoken_code(&code));
+    // All Chinese: the LX06 TTS mangles the English word "XiaoAgent". Say the code twice.
+    let digits = pair_keys::spoken_code(&code);
+    let spoken = format!("音箱配对码 {digits}。再说一遍，{digits}");
     if let Err(e) = executor.tts(&TtsParams { text: spoken }).await {
         agent_warn!("pairing: tts failed: {}", e.message);
     }

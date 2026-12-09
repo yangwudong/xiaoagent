@@ -47,7 +47,7 @@ NAS (A, 发起方)                                  音箱 (B, 应答方)
   ── TCP connect :58099 ───────────────────────►
   ◄──────────────── hello {model, snTail, ...}
   ── start {sid(16B), serverName} ────────────►  生成 6 位随机码 code（0..999999）
-                                                 TTS 播报「XiaoAgent 配对码 4 8 2，9 1 3」
+                                                 TTS 播报「音箱配对码 4 8 2，9 1 3。再说一遍，…」
   （Web UI 提示用户输入听到的配对码）
   用户输入 code'
   A: g=G(PRS=code', CI, sid); Ya=ya·g

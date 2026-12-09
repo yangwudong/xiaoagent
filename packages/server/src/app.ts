@@ -24,7 +24,9 @@ import { PlayerManager } from './player/manager.js';
 import { CircuitBreakerManager } from './resolver/circuit-breaker.js';
 import { MusicResolver } from './resolver/index.js';
 import { CoverResolver } from './resolver/cover.js';
-import { loadAiConfig, type AiConfig } from './ai/huajuan.js';
+import { type AiConfig } from './ai/huajuan.js';
+import { AiConfigStore, patchTouchesSecrets, redactSecrets, type AiConfigPatch } from './ai/config-store.js';
+import { testAiConnection } from './ai/probe.js';
 import https from 'node:https';
 import { PairError, PairingSession, scanSubnet } from './pairing/client.js';
 import { loadOrCreateServerTls } from './pairing/tls.js';
@@ -52,7 +54,11 @@ export async function buildApp(
   config: ServerConfig,
   opts: { dbPath?: string; startSources?: boolean; logger?: boolean; ai?: AiConfig | null } = {}
 ): Promise<AppContext> {
-  const logger = createLogger({ enabled: opts.logger ?? false });
+  let aiStoreRef: AiConfigStore | null = null;
+  const logger = createLogger({
+    enabled: opts.logger ?? false,
+    redact: (m) => (aiStoreRef ? redactSecrets(m, aiStoreRef.secrets()) : m),
+  });
   const dbPath = opts.dbPath ?? path.join(config.dataDir, 'xiaoagent.db');
   const db = new AppDatabase(dbPath);
   const auth = new AuthService(db);
@@ -74,7 +80,26 @@ export async function buildApp(
   );
   const resolver = new MusicResolver(db, sourceHost, circuitBreaker);
   const coverResolver = new CoverResolver(db);
-  const aiConfig = opts.ai !== undefined ? opts.ai : loadAiConfig();
+  // ADR-008: AI config lives in the DB (keys encrypted with data/secret.key), edited in the Web UI.
+  const aiStore = new AiConfigStore(db, config.dataDir);
+  aiStoreRef = aiStore;
+  if (opts.ai !== undefined) {
+    if (opts.ai) {
+      aiStore.update({
+        enabled: true,
+        baseUrl: opts.ai.baseUrl,
+        apiKey: opts.ai.apiKey,
+        model: opts.ai.model,
+        fallbackModel: opts.ai.fallbackModel,
+        triggerPrefix: opts.ai.triggerPrefix,
+        ...(opts.ai.tavilyApiKey ? { tavilyKey: opts.ai.tavilyApiKey } : {}),
+      });
+    }
+  } else {
+    const imported = aiStore.importFromEnv();
+    if (imported === 'imported') logger.info('ai', 'imported AI_* / TAVILY_API_KEY from environment into the database (encrypted); you can now remove them from .env');
+    if (imported === 'env-ignored') logger.info('ai', 'AI config is managed in the Web UI; AI_* environment variables are ignored');
+  }
   const spectrumAnalyzer = new SpectrumAnalyzer();
 
   const audioCache = new AudioFileCache(
@@ -139,16 +164,19 @@ export async function buildApp(
     streamProxy,
     config.publicBaseUrl,
     hasWebSubscribers,
-    aiConfig,
+    () => aiStore.get(),
     (m) => logger.info('ai', m)
   );
   playerManagerRef = playerManager;
-  logger.info(
-    'ai',
-    aiConfig
-      ? `AI 花卷 enabled: model=${aiConfig.model} fallback=${aiConfig.fallbackModel ?? '-'} prefix=「${aiConfig.triggerPrefix}」 search=${aiConfig.tavilyApiKey ? 'tavily' : 'off'}`
-      : 'AI 花卷 disabled (set AI_BASE_URL + AI_API_KEY)'
-  );
+  const logAiState = (cfg: AiConfig | null) =>
+    logger.info(
+      'ai',
+      cfg
+        ? `AI 花卷 enabled: model=${cfg.model} fallback=${cfg.fallbackModel ?? '-'} prefix=「${cfg.triggerPrefix}」 search=${cfg.tavilyApiKey ? 'tavily' : 'off'}`
+        : `AI 花卷 disabled${aiStore.view().error ? ` (${aiStore.view().error})` : ' (configure it in Web UI → 设置 → AI 花卷)'}`
+    );
+  logAiState(aiStore.get());
+  aiStore.onChange(logAiState);
 
   const broadcastWeb = (event: WebWsEvent) => {
     const payload = JSON.stringify(event);
@@ -940,6 +968,55 @@ export async function buildApp(
   app.patch<{ Body: Partial<AppSettings> }>('/api/settings', async (req) => ({
     settings: db.updateSettings(req.body ?? {}),
   }));
+
+  // ---- AI 花卷 config (ADR-008) ----
+  // Changing keys or the base URL (where the stored key is sent) requires the admin password.
+  const aiPwFailures: number[] = [];
+  const checkAiPassword = (password: unknown): string | null => {
+    const now = Date.now();
+    while (aiPwFailures.length && now - aiPwFailures[0] > 60_000) aiPwFailures.shift();
+    if (aiPwFailures.length >= 5) return '密码错误次数过多，请一分钟后再试';
+    if (typeof password !== 'string' || !auth.verifyPassword(password)) {
+      aiPwFailures.push(now);
+      return '管理员密码不正确';
+    }
+    return null;
+  };
+  const requireJson = (req: { headers: Record<string, unknown> }) =>
+    String(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json');
+
+  app.get('/api/ai/config', async () => ({ config: aiStore.view() }));
+
+  app.put<{ Body: AiConfigPatch & { password?: string } }>('/api/ai/config', async (req, reply) => {
+    if (!requireJson(req)) return reply.code(415).send({ error: '需要 JSON 请求' });
+    const { password, ...patch } = req.body ?? {};
+    if (patchTouchesSecrets(patch, aiStore.view())) {
+      const err = checkAiPassword(password);
+      if (err) return reply.code(403).send({ error: err, needPassword: true });
+    }
+    try {
+      return { config: aiStore.update(patch) };
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+
+  app.post<{ Body: { baseUrl?: string; apiKey?: string; model?: string } }>('/api/ai/test', async (req, reply) => {
+    if (!requireJson(req)) return reply.code(415).send({ error: '需要 JSON 请求' });
+    const view = aiStore.view();
+    const stored = aiStore.get();
+    const baseUrl = (req.body?.baseUrl ?? view.baseUrl).trim().replace(/\/+$/, '');
+    const typedKey = req.body?.apiKey?.trim();
+    // Never send the stored key to a URL other than the saved one.
+    if (!typedKey && baseUrl !== view.baseUrl) {
+      return reply.code(400).send({ error: '修改了 Base URL：请同时填写 Key 再测试，或先保存' });
+    }
+    const apiKey = typedKey || stored?.apiKey;
+    if (!baseUrl || !apiKey) return reply.code(400).send({ error: '请先填写 Base URL 和 Key' });
+    const result = await testAiConnection({ baseUrl, apiKey, model: (req.body?.model ?? view.model).trim() });
+    if (!result.ok) result.error = redactSecrets(result.error ?? '', [apiKey, ...aiStore.secrets()]);
+    return result;
+  });
 
   app.post('/api/cache/clear', async () => {
     await audioCache.clear();

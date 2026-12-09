@@ -22,7 +22,7 @@ export class PlayerManager {
     private readonly streamProxy: StreamProxy,
     private readonly publicBaseUrl: string,
     private readonly hasWebSubscribers?: () => boolean,
-    private readonly ai: AiConfig | null = null,
+    private readonly ai: (() => AiConfig | null) | null = null,
     private readonly log?: (m: string) => void
   ) {
     for (const dev of db.listDevices()) {
@@ -53,7 +53,7 @@ export class PlayerManager {
       streamProxy: this.streamProxy,
       publicBaseUrl: this.publicBaseUrl,
       hasWebSubscribers: this.hasWebSubscribers,
-      ai: this.ai,
+      ai: this.ai ?? undefined,
       log: this.log,
       onPlayerUpdate: (id, snapshot) => {
         for (const cb of this.playerUpdateListeners) cb(id, snapshot);

@@ -41,8 +41,8 @@ export interface SessionDeps {
   streamProxy: StreamProxy;
   publicBaseUrl: string;
   hasWebSubscribers?: () => boolean;
-  /** ADR-007: AI chat config (null = feature off; 「请…」 passes through to XiaoAi). */
-  ai?: AiConfig | null;
+  /** ADR-007/008: current AI chat config (null = feature off; 「请…」 passes through to XiaoAi). Read live. */
+  ai?: () => AiConfig | null;
   log?: (m: string) => void;
   onPlayerUpdate: (deviceId: string, snapshot: PlayerSnapshot) => void;
   onVoiceLog: (log: VoiceLogRecord) => void;
@@ -95,7 +95,8 @@ export class SpeakerSession {
     this.state.online = deps.adapter.isOnline();
     this.attachAdapterListeners();
     if (deps.ai) {
-      this.ai = new AiConversation(deps.ai, deps.adapter, {
+      const getCfg = deps.ai;
+      this.ai = new AiConversation(getCfg, deps.adapter, {
         // Music was suspended (phase=preempted) right before 花卷 started; resume re-pushes + seeks.
         isOurMusicPlaying: () => this.state.phase === 'preempted' && this.state.activeControl,
         setSpeaking: (on) => {
@@ -600,7 +601,7 @@ export class SpeakerSession {
         shouldPreMuteOnPartial(parsed.partialAsrText, {
           looseMode: latestDev.looseMode,
           looseBlacklist: settings.looseModeBlacklist,
-          aiPrefix: this.deps.ai?.triggerPrefix,
+          aiPrefix: this.deps.ai?.()?.triggerPrefix,
         })
       ) {
         this.preMutedDialogId = parsed.dialogId;
@@ -624,7 +625,7 @@ export class SpeakerSession {
       looseMode: latestDevice.looseMode,
       looseBlacklist: settings.looseModeBlacklist,
       customRules,
-      aiPrefix: this.deps.ai?.triggerPrefix,
+      aiPrefix: this.deps.ai?.()?.triggerPrefix,
     });
 
     const logRec = this.deps.db.addVoiceLog({
@@ -661,7 +662,7 @@ export class SpeakerSession {
     }
 
     // ADR-007: 「小爱同学，请…」 -> 花卷. Keep XiaoAi silent (its own answer/TTS) while we talk.
-    if (matched.intent === 'ai_chat' && this.ai) {
+    if (matched.intent === 'ai_chat' && this.ai && this.deps.ai?.()) {
       const ai = this.ai;
       const dialogId = parsed.dialogId || null;
       this.aiDialogId = dialogId;

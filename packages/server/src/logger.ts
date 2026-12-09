@@ -48,6 +48,8 @@ export function createLogger(opts: {
   level?: LogLevel;
   format?: 'text' | 'json';
   color?: boolean;
+  /** Applied to every message before writing (ADR-008: secrets never reach the log). */
+  redact?: (msg: string) => string;
 } = {}): Logger {
   const enabled = opts.enabled ?? true;
   const envLevel = (process.env.LOG_LEVEL ?? 'info').toLowerCase() as LogLevel;
@@ -65,6 +67,7 @@ export function createLogger(opts: {
   const write = (level: LogLevel, tag: string, msg: string) => {
     if (!enabled) return;
     if (LEVEL_WEIGHT[level] < LEVEL_WEIGHT[minLevel]) return;
+    if (opts.redact) msg = opts.redact(msg);
 
     const now = new Date();
     let line: string;

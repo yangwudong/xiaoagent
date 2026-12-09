@@ -24,7 +24,7 @@ export class AiConversation {
   private current: { abort: AbortController; speech: SpeechQueue } | null = null;
 
   constructor(
-    private readonly cfg: AiConfig,
+    private readonly cfg: () => AiConfig | null,
     private readonly adapter: DeviceAdapter,
     private readonly hooks: AiTurnHooks
   ) {}
@@ -55,7 +55,9 @@ export class AiConversation {
     const t0 = Date.now();
     let firstAt = 0;
     try {
-      const full = await answer(this.cfg, {
+      const cfg = this.cfg();
+      if (!cfg) throw new Error('AI disabled');
+      const full = await answer(cfg, {
         history: this.history,
         question,
         signal: abort.signal,

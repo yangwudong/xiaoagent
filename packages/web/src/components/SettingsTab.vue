@@ -14,6 +14,7 @@ import {
 import type { AppSettings, BuiltinPlatform } from '@xiaoagent/shared';
 import { api } from '../api';
 import { confirmDialog } from '../confirm';
+import AiSettingsCard from './AiSettingsCard.vue';
 import PlatformBadge from './ui/PlatformBadge.vue';
 import ToggleSwitch from './ui/ToggleSwitch.vue';
 
@@ -151,6 +152,8 @@ function cachePct(): number {
 
   <div v-else class="grid gap-5 md:grid-cols-2">
     <div class="space-y-5">
+      <AiSettingsCard @notify="(m: string, e?: boolean) => emit('notify', m, e)" />
+
       <!-- Search platforms -->
       <section class="card space-y-3 p-4">
         <div>
