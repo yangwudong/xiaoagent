@@ -129,7 +129,8 @@ describe.skipIf(!hasAgent)('E2E pairing: Rust agent <-> Node server, then pinned
     const scan = (await (await fetch(`${base}/api/pairing/scan`, { method: 'POST', headers: H, body: JSON.stringify({ subnet: '127.0.0.0/30' }) })).json()) as {
       speakers: Array<{ ip: string; model: string; snTail: string }>;
     };
-    expect(scan.speakers).toEqual([expect.objectContaining({ ip: '127.0.0.1', model: 'LX06', snTail: 'EST01' })]);
+    // Linux answers on all of 127.0.0.0/8 (the agent binds 0.0.0.0), macOS only on 127.0.0.1.
+    expect(scan.speakers).toContainEqual(expect.objectContaining({ ip: '127.0.0.1', model: 'LX06', snTail: 'EST01' }));
     expect(fs.existsSync(ttsLog)).toBe(false);
 
     const start = (await (await fetch(`${base}/api/pairing/start`, { method: 'POST', headers: H, body: JSON.stringify({ ip: '127.0.0.1' }) })).json()) as {
