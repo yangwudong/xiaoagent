@@ -129,7 +129,7 @@ const hasQueue = computed(() => !webPlayer.album && webPlayer.queue.length > 1);
 </script>
 
 <template>
-  <div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
+  <div class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
     <!-- Now playing -->
     <section class="card overflow-hidden">
       <template v-if="webPlayer.track">
@@ -153,7 +153,7 @@ const hasQueue = computed(() => !webPlayer.album && webPlayer.queue.length > 1);
           </div>
         </div>
 
-        <div class="space-y-1 px-5 pt-4">
+        <div class="space-y-1 px-5 pt-2">
           <input
             type="range"
             class="range"
@@ -173,8 +173,27 @@ const hasQueue = computed(() => !webPlayer.album && webPlayer.queue.length > 1);
           </div>
         </div>
 
-        <div class="flex flex-wrap items-center justify-between gap-3 px-5 pb-5 pt-2">
+        <!-- Transport: always centered on its own row -->
+        <div class="flex items-center justify-center gap-2 px-5 pt-3">
+          <button class="btn-icon" aria-label="后退 15 秒" data-tip="后退 15 秒" @click="skip(-15)"><RotateCcw /></button>
+          <button class="btn-icon size-10" aria-label="上一集" data-tip="上一集 / 上一首" @click="prev()"><SkipBack /></button>
+          <button
+            class="mx-2 flex size-14 shrink-0 items-center justify-center rounded-full bg-linear-to-br from-brand-500 to-accent-500 text-white shadow-lg shadow-brand-500/30 transition hover:scale-105"
+            :aria-label="webPlayer.playing ? '暂停' : '播放'"
+            @click="togglePlay()"
+          >
+            <LoaderCircle v-if="webPlayer.loading" class="size-6 animate-spin" />
+            <Pause v-else-if="webPlayer.playing" class="size-6" />
+            <Play v-else class="size-6 translate-x-0.5" />
+          </button>
+          <button class="btn-icon size-10" aria-label="下一集" data-tip="下一集 / 下一首" @click="next()"><SkipForward /></button>
+          <button class="btn-icon" aria-label="快进 30 秒" data-tip="快进 30 秒" @click="skip(30)"><RotateCw /></button>
+        </div>
+
+        <!-- Secondary: speed left, sleep / volume / stop right (stack on narrow widths) -->
+        <div class="mt-4 flex flex-col gap-3 border-t border-white/[0.05] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
           <div class="flex items-center gap-1">
+            <span class="mr-1 text-[11px] text-slate-500">倍速</span>
             <button
               v-for="r in RATES"
               :key="r"
@@ -182,22 +201,6 @@ const hasQueue = computed(() => !webPlayer.album && webPlayer.queue.length > 1);
               :class="r === webPlayer.rate ? 'btn-secondary text-brand-200' : 'btn-ghost text-slate-500'"
               @click="setRate(r)"
             >{{ r }}×</button>
-          </div>
-
-          <div class="flex items-center gap-1.5">
-            <button class="btn-icon" aria-label="后退 15 秒" data-tip="后退 15 秒" @click="skip(-15)"><RotateCcw /></button>
-            <button class="btn-icon size-10" aria-label="上一集" data-tip="上一集 / 上一首" @click="prev()"><SkipBack /></button>
-            <button
-              class="flex size-14 items-center justify-center rounded-full bg-linear-to-br from-brand-500 to-accent-500 text-white shadow-lg shadow-brand-500/30 transition hover:scale-105"
-              :aria-label="webPlayer.playing ? '暂停' : '播放'"
-              @click="togglePlay()"
-            >
-              <LoaderCircle v-if="webPlayer.loading" class="size-6 animate-spin" />
-              <Pause v-else-if="webPlayer.playing" class="size-6" />
-              <Play v-else class="size-6 translate-x-0.5" />
-            </button>
-            <button class="btn-icon size-10" aria-label="下一集" data-tip="下一集 / 下一首" @click="next()"><SkipForward /></button>
-            <button class="btn-icon" aria-label="快进 30 秒" data-tip="快进 30 秒" @click="skip(30)"><RotateCw /></button>
           </div>
 
           <div class="flex items-center gap-2">
