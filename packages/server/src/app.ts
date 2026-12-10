@@ -1166,11 +1166,10 @@ export async function buildApp(
 
   app.get('/api/xiaoyuzhou/account', async () => ({ account: xyz.view() }));
 
-  // QR login: start needs the admin password; the poll only works with the session id it returned.
-  app.post<{ Body: { password?: string } }>('/api/xiaoyuzhou/qr/start', async (req, reply) => {
+  // QR login (admin session required by the global guard; the phone confirmation is the second factor).
+  // The poll only works with the session id the start call returned.
+  app.post('/api/xiaoyuzhou/qr/start', async (req, reply) => {
     if (!requireJson(req)) return reply.code(415).send({ error: '需要 JSON 请求' });
-    const err = checkAiPassword(req.body?.password);
-    if (err) return reply.code(403).send({ error: err, needPassword: true });
     try {
       const r = await xyz.startQrLogin();
       return { sessionId: r.sessionId, expiresAt: r.expiresAt, qrSvg: await QRCode.toString(r.url, { type: 'svg', margin: 1, width: 200 }) };

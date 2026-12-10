@@ -151,18 +151,16 @@ describe('AI config API (ADR-008)', () => {
     expect((await put({ roleName: '花「卷」' })).statusCode).toBe(400);
   });
 
-  it('小宇宙 QR login requires the admin password and JSON (ADR-011)', async () => {
-    const r1 = await ctx.app.inject({ method: 'POST', url: '/api/xiaoyuzhou/qr/start', headers: { cookie }, payload: {} });
-    expect(r1.statusCode).toBe(403);
-    const r2 = await ctx.app.inject({ method: 'POST', url: '/api/xiaoyuzhou/qr/start', headers: { cookie }, payload: { password: 'wrong' } });
-    expect(r2.statusCode).toBe(403);
+  it('小宇宙 QR login: web login + JSON required, no admin password (ADR-011)', async () => {
+    const r1 = await ctx.app.inject({ method: 'POST', url: '/api/xiaoyuzhou/qr/start', headers: { cookie, 'content-type': 'text/plain' }, payload: '{}' });
+    expect(r1.statusCode).toBe(415);
     const r3 = await ctx.app.inject({ method: 'POST', url: '/api/xiaoyuzhou/qr/poll', headers: { cookie, 'content-type': 'text/plain' }, payload: '{}' });
     expect(r3.statusCode).toBe(415);
     const r4 = await ctx.app.inject({ method: 'POST', url: '/api/xiaoyuzhou/qr/poll', headers: { cookie }, payload: { sessionId: 'nope' } });
     expect(r4.json()).toEqual({ status: 'EXPIRED' });
     expect((await ctx.app.inject({ method: 'GET', url: '/api/xiaoyuzhou/account', headers: { cookie } })).json().account).toMatchObject({ loggedIn: false });
     expect((await ctx.app.inject({ method: 'GET', url: '/api/xiaoyuzhou/search?q=x', headers: { cookie } })).statusCode).toBe(401);
-    expect((await ctx.app.inject({ method: 'POST', url: '/api/xiaoyuzhou/qr/start', payload: { password: PW } })).statusCode).toBe(401);
+    expect((await ctx.app.inject({ method: 'POST', url: '/api/xiaoyuzhou/qr/start', payload: {} })).statusCode).toBe(401);
   });
 
   it('can disable AI without the password', async () => {

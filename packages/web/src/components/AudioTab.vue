@@ -258,7 +258,6 @@ interface XyzPodcast {
   subscribed?: boolean;
 }
 const xyzAccount = ref<XyzAccount | null>(null);
-const xyzPassword = ref('');
 const xyzBusy = ref<string | null>(null);
 const xyzError = ref<string | null>(null);
 const xyzResults = ref<XyzPodcast[]>([]);
@@ -299,13 +298,9 @@ function stopQr() {
 async function startQr() {
   stopQr();
   const r = await xyzCall('qr', () =>
-    api<{ sessionId: string; qrSvg: string; expiresAt: number }>('/api/xiaoyuzhou/qr/start', {
-      method: 'POST',
-      body: JSON.stringify({ password: xyzPassword.value }),
-    })
+    api<{ sessionId: string; qrSvg: string; expiresAt: number }>('/api/xiaoyuzhou/qr/start', { method: 'POST', body: '{}' })
   );
   if (!r) return;
-  xyzPassword.value = '';
   qr.value = { sessionId: r.sessionId, svg: r.qrSvg, status: 'WAITTING', expiresAt: r.expiresAt };
   pollQr();
 }
@@ -481,12 +476,9 @@ const isCurrentEpisode = (e: AudioEpisode) => openAlbum.value?.progress?.episode
           </div>
 
           <div v-if="!xyzAccount?.loggedIn" class="space-y-2">
-            <form v-if="!qr" class="flex gap-2" autocomplete="off" @submit.prevent="startQr">
-              <input v-model="xyzPassword" type="password" class="input" autocomplete="current-password" placeholder="管理员密码" />
-              <button class="btn btn-primary btn-sm shrink-0" :disabled="!xyzPassword || xyzBusy !== null">
-                <LoaderCircle v-if="xyzBusy === 'qr'" class="animate-spin" /> 扫码登录
-              </button>
-            </form>
+            <button v-if="!qr" class="btn btn-primary btn-sm" :disabled="xyzBusy !== null" @click="startQr">
+              <LoaderCircle v-if="xyzBusy === 'qr'" class="animate-spin" /> 扫码登录
+            </button>
             <div v-else class="flex items-center gap-4">
               <div class="relative rounded-lg bg-white p-2" :class="qr.status === 'EXPIRED' ? 'opacity-30' : ''">
                 <!-- eslint-disable-next-line vue/no-v-html -- SVG generated server-side from the 小宇宙 QR URL -->

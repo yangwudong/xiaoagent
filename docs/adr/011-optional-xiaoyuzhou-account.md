@@ -13,7 +13,8 @@
 
 ## 决策（Decision）
 1. **默认关闭**：没登录时行为完全不变，仍走 RSS → 其他公开 RSS → Apple 目录。
-2. **登录（2026-12-10 修订：改为扫码）**：在网页「有声与播客」里点「扫码登录」，先输一次**管理员密码**（规则同 ADR-008 §3），再用小宇宙 App 扫码并确认。
+2. **登录（2026-12-10 修订：改为扫码）**：在网页「有声与播客」里点「扫码登录」，用小宇宙 App 扫码并确认。
+   - **不再要求输管理员密码**（用户决定）：这个接口本来就要先登录管理后台；而且手机上的「确认登录」本身就是第二重确认，登进来的只是用户自己的小宇宙账号，不涉及服务器上已保存的密钥。这一点和 ADR-008 不同：那边改 Key 或 Base URL 仍然要输管理员密码，因为改了会把服务器上的 Key 发到别处去。
    - **为什么不用短信**：参考项目用的 `podcaster-api…/v1/auth/send-code` 现在返回 404。现网的登录页 `accounts.xiaoyuzhoufm.com` 把登录接口迁到了 `web-api`，而且发短信前必须先通过**阿里云滑块验证码**，服务器端无法完成。
    - **扫码流程**（读小宇宙登录页前端代码整理）：`POST web-api/v1/auth/qrcode/create {clientId:'xyz-web'}`，请求头带 `x-midway-app-id`。这个值每次从登录页的公开脚本里读出来，缓存 6 小时，不写死在代码里。接着每秒轮询一次 `POST /v1/auth/qrcode/login {id}`，状态依次为 WAITTING → SCANNED → CONFIRMED；返回 401 且 `code=21` 表示二维码过期。确认后，凭证在 `Set-Cookie` 的 `x-jike-access-token` / `x-jike-refresh-token` 里。
    - 刷新 token 时，先试 App 的刷新接口，失败再用 `web-api/app_auth_tokens.refresh`（以 Cookie 方式）。登录成功后会用新 token 调一次 App 接口自检，结果写进日志。
