@@ -86,8 +86,17 @@ export async function searchTx(
   const out: TrackCandidate[] = [];
 
   for (const item of list) {
+    const t = mapTxSong(item);
+    if (t) out.push(t);
+  }
+
+  return out;
+}
+
+/** One QQ Music song object (search / toplist / playlist) → TrackCandidate. */
+export function mapTxSong(item: Record<string, unknown>): TrackCandidate | null {
     const file = item.file as Record<string, unknown> | undefined;
-    if (!file?.media_mid) continue;
+    if (!file?.media_mid) return null;
 
     const types: Array<{ type: string; size: string }> = [];
     const _types: Record<string, { size: string }> = {};
@@ -143,7 +152,7 @@ export async function searchTx(
       typeUrl: {},
     };
 
-    out.push({
+    return {
       id: songmid,
       platform: 'tx',
       title,
@@ -153,8 +162,5 @@ export async function searchTx(
       picUrl: picUrl || undefined,
       qualities: extractQualities(types),
       rawMeta,
-    });
-  }
-
-  return out;
+    };
 }

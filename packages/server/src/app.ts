@@ -31,6 +31,7 @@ import https from 'node:https';
 import { PairError, PairingSession, scanSubnet } from './pairing/client.js';
 import { loadOrCreateServerTls } from './pairing/tls.js';
 import { SpectrumAnalyzer } from './stream/spectrum.js';
+import { DiscoverService, type DiscoverPlatform } from './search/discover.js';
 import { MediaLibrary } from './media/library.js';
 import { LocalMusicIndex } from './media/local-music.js';
 import { AudioLibrary } from './media/audio-library.js';
@@ -781,6 +782,62 @@ export async function buildApp(
       return { results };
     }
   );
+
+  // ---- 发现 (ADR-013): charts + playlist square, NetEase / QQ ----
+  const discover = new DiscoverService();
+  const discoverPlatform = (p: string): DiscoverPlatform | null => (p === 'wy' || p === 'tx' ? p : null);
+  const discoverFail = (reply: import('fastify').FastifyReply, e: unknown) =>
+    reply.code(502).send({ error: `获取失败：${(e as Error).message}` });
+
+  app.get<{ Params: { platform: string } }>('/api/discover/:platform/charts', async (req, reply) => {
+    const p = discoverPlatform(req.params.platform);
+    if (!p) return reply.code(404).send({ error: '不支持的平台' });
+    try {
+      return { charts: await discover.charts(p) };
+    } catch (e) {
+      return discoverFail(reply, e);
+    }
+  });
+
+  app.get<{ Params: { platform: string; id: string } }>('/api/discover/:platform/charts/:id', async (req, reply) => {
+    const p = discoverPlatform(req.params.platform);
+    if (!p || !/^\d{1,15}$/.test(req.params.id)) return reply.code(404).send({ error: '榜单不存在' });
+    try {
+      return { detail: await discover.chart(p, req.params.id) };
+    } catch (e) {
+      return discoverFail(reply, e);
+    }
+  });
+
+  app.get<{ Params: { platform: string } }>('/api/discover/:platform/tags', async (req, reply) => {
+    const p = discoverPlatform(req.params.platform);
+    if (!p) return reply.code(404).send({ error: '不支持的平台' });
+    try {
+      return { tags: await discover.tags(p) };
+    } catch (e) {
+      return discoverFail(reply, e);
+    }
+  });
+
+  app.get<{ Params: { platform: string }; Querystring: { tag?: string; page?: string } }>('/api/discover/:platform/playlists', async (req, reply) => {
+    const p = discoverPlatform(req.params.platform);
+    if (!p) return reply.code(404).send({ error: '不支持的平台' });
+    try {
+      return await discover.playlists(p, String(req.query.tag ?? '').slice(0, 40), Number(req.query.page) || 1);
+    } catch (e) {
+      return discoverFail(reply, e);
+    }
+  });
+
+  app.get<{ Params: { platform: string; id: string } }>('/api/discover/:platform/playlists/:id', async (req, reply) => {
+    const p = discoverPlatform(req.params.platform);
+    if (!p || !/^\d{1,20}$/.test(req.params.id)) return reply.code(404).send({ error: '歌单不存在' });
+    try {
+      return { detail: await discover.playlist(p, req.params.id) };
+    } catch (e) {
+      return discoverFail(reply, e);
+    }
+  });
 
   // Cover art fallback for tracks saved without picUrl (queue / playlists / history)
   app.get<{ Querystring: { title?: string; artist?: string; album?: string } }>(

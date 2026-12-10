@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch, type Component } from 'vu
 import {
   AudioLines,
   BookHeadphones,
+  Compass,
   Headphones,
   CircleCheck,
   CircleExclamationPoint,
@@ -30,6 +31,7 @@ import type {
 } from '@xiaoagent/shared';
 import { api } from './api';
 import AudioTab from './components/AudioTab.vue';
+import DiscoverTab from './components/DiscoverTab.vue';
 import LocalPlayerTab from './components/LocalPlayerTab.vue';
 import DevicesVoiceTab from './components/DevicesVoiceTab.vue';
 import PlayersTab from './components/PlayersTab.vue';
@@ -41,7 +43,7 @@ import ConfirmHost from './components/ui/ConfirmHost.vue';
 import WebPlayerBar from './components/WebPlayerBar.vue';
 import { isNativeApp, webPlayer } from './webPlayer';
 
-type TabKey = 'players' | 'local' | 'search' | 'audio' | 'sources' | 'playlists' | 'devices' | 'settings';
+type TabKey = 'players' | 'local' | 'search' | 'discover' | 'audio' | 'sources' | 'playlists' | 'devices' | 'settings';
 
 interface Toast {
   id: number;
@@ -53,6 +55,7 @@ const TABS: Array<{ key: TabKey; label: string; short: string; icon: Component }
   { key: 'local', label: '本机播放', short: '本机', icon: Headphones },
   { key: 'players', label: '音箱控制台', short: '音箱', icon: Speaker },
   { key: 'search', label: '搜歌点播', short: '搜歌', icon: Search },
+  { key: 'discover', label: '发现', short: '发现', icon: Compass },
   { key: 'audio', label: '有声与播客', short: '有声', icon: BookHeadphones },
   { key: 'playlists', label: '歌单与历史', short: '歌单', icon: ListMusic },
   { key: 'sources', label: '音源管理', short: '音源', icon: Puzzle },
@@ -518,6 +521,7 @@ onUnmounted(() => {
           @refresh="loadAll"
         />
         <AudioTab v-else-if="activeTab === 'audio'" :devices="devices" @notify="notify" />
+        <DiscoverTab v-else-if="activeTab === 'discover'" :devices="devices" @notify="notify" @refresh="loadAll" />
         <LocalPlayerTab v-else-if="activeTab === 'local'" @notify="notify" @goto="(t: string) => (activeTab = t as TabKey)" />
         <SourcesTab v-else-if="activeTab === 'sources'" :sources="sources" @notify="notify" @refresh="loadAll" />
         <PlaylistsTab
@@ -542,7 +546,7 @@ onUnmounted(() => {
 
       <!-- Mobile bottom nav -->
       <nav
-        class="fixed inset-x-0 bottom-0 z-40 grid grid-cols-8 border-t border-white/[0.06] bg-slate-950/85 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl md:hidden"
+        class="fixed inset-x-0 bottom-0 z-40 grid grid-cols-9 border-t border-white/[0.06] bg-slate-950/85 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl md:hidden"
       >
         <button
           v-for="t in TABS"

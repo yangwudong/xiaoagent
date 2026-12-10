@@ -15,6 +15,9 @@ Third-Party Notices
             packages/server/src/search/platforms/{kw,tx,wy,kg,mg}.ts
             was adapted from lx-music-desktop's musicSdk search modules,
             modified for Node.js 26 ESM/TypeScript without Electron dependencies.
+            The 发现 module packages/server/src/search/discover.ts follows the
+            endpoints of musicSdk/{wy,tx}/{leaderboard,songList}.js, re-implemented
+            against the plain (non-encrypted) web APIs.
 
 2. any-listen (Extension Interface Compatibility)
    This project does NOT include any code from any-listen.

@@ -38,8 +38,17 @@ export async function searchWy(
   const out: TrackCandidate[] = [];
 
   for (const item of songs) {
+    const t = mapWySong(item);
+    if (t) out.push(t);
+  }
+
+  return out;
+}
+
+/** One NetEase song object (search / song detail / playlist tracks) → TrackCandidate. */
+export function mapWySong(item: Record<string, unknown>): TrackCandidate | null {
     const id = item.id;
-    if (!id) continue;
+    if (!id) return null;
 
     const types: Array<{ type: string; size: string }> = [];
     const _types: Record<string, { size: string }> = {};
@@ -91,7 +100,7 @@ export async function searchWy(
       typeUrl: {},
     };
 
-    out.push({
+    return {
       id: String(id),
       platform: 'wy',
       title,
@@ -101,8 +110,5 @@ export async function searchWy(
       picUrl: al.picUrl || undefined,
       qualities: extractQualities(types),
       rawMeta,
-    });
-  }
-
-  return out;
+    };
 }

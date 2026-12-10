@@ -186,6 +186,13 @@ describe('AI config API (ADR-008)', () => {
     expect((await ctx.app.inject({ method: 'GET', url: '/api/ai/config', headers: bearer })).statusCode).toBe(401);
   });
 
+  it('发现 routes validate platform / id and require login (ADR-013)', async () => {
+    expect((await ctx.app.inject({ method: 'GET', url: '/api/discover/wy/charts' })).statusCode).toBe(401);
+    expect((await ctx.app.inject({ method: 'GET', url: '/api/discover/kg/charts', headers: { cookie } })).statusCode).toBe(404);
+    expect((await ctx.app.inject({ method: 'GET', url: '/api/discover/wy/charts/abc', headers: { cookie } })).statusCode).toBe(404);
+    expect((await ctx.app.inject({ method: 'GET', url: '/api/discover/tx/playlists/1;drop', headers: { cookie } })).statusCode).toBe(404);
+  });
+
   it('can disable AI without the password', async () => {
     const r = await put({ enabled: false });
     expect(r.json().config.active).toBe(false);
