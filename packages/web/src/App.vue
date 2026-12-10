@@ -63,7 +63,8 @@ const TAB_KEYS = TABS.map((t) => t.key);
 
 function tabFromHash(): TabKey {
   const key = location.hash.replace(/^#\/?/, '') as TabKey;
-  return TAB_KEYS.includes(key) ? key : 'players';
+  // Mac app opens on 本机播放; a plain browser keeps 音箱控制台 as the landing page
+  return TAB_KEYS.includes(key) ? key : isNativeApp() ? 'local' : 'players';
 }
 
 const authStatus = ref<AuthStatus>({ authenticated: false, mustChangePassword: false });
