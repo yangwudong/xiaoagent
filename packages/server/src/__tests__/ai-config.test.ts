@@ -151,6 +151,19 @@ describe('AI config API (ADR-008)', () => {
     expect((await put({ roleName: '花「卷」' })).statusCode).toBe(400);
   });
 
+  it('小宇宙 login endpoints require the admin password and JSON (ADR-011)', async () => {
+    const r1 = await ctx.app.inject({ method: 'POST', url: '/api/xiaoyuzhou/send-code', headers: { cookie }, payload: { phone: '13812345678' } });
+    expect(r1.statusCode).toBe(403);
+    const r2 = await ctx.app.inject({ method: 'POST', url: '/api/xiaoyuzhou/login', headers: { cookie }, payload: { phone: '13812345678', code: '1', password: 'wrong' } });
+    expect(r2.statusCode).toBe(403);
+    const r3 = await ctx.app.inject({ method: 'POST', url: '/api/xiaoyuzhou/login', headers: { cookie, 'content-type': 'text/plain' }, payload: '{}' });
+    expect(r3.statusCode).toBe(415);
+    const r4 = await ctx.app.inject({ method: 'GET', url: '/api/xiaoyuzhou/account', headers: { cookie } });
+    expect(r4.json().account).toMatchObject({ loggedIn: false });
+    const r5 = await ctx.app.inject({ method: 'GET', url: '/api/xiaoyuzhou/search?q=x', headers: { cookie } });
+    expect(r5.statusCode).toBe(401);
+  });
+
   it('can disable AI without the password', async () => {
     const r = await put({ enabled: false });
     expect(r.json().config.active).toBe(false);

@@ -35,6 +35,7 @@ import { MediaLibrary } from './media/library.js';
 import { LocalMusicIndex } from './media/local-music.js';
 import { AudioLibrary } from './media/audio-library.js';
 import { PodcastService, searchApplePodcasts } from './media/podcasts.js';
+import { XiaoyuzhouClient, XyzError, xyzPidFromUrl } from './media/xiaoyuzhou.js';
 import type { DirectMedia } from './player/session.js';
 import type { AudioCategory, AudioAlbumKind } from '@xiaoagent/shared';
 import { SourceHost } from './sources/host.js';
@@ -64,9 +65,10 @@ export async function buildApp(
   opts: { dbPath?: string; startSources?: boolean; logger?: boolean; ai?: AiConfig | null; mediaScanSchedule?: boolean } = {}
 ): Promise<AppContext> {
   let aiStoreRef: AiConfigStore | null = null;
+  let xyzRef: XiaoyuzhouClient | null = null;
   const logger = createLogger({
     enabled: opts.logger ?? false,
-    redact: (m) => (aiStoreRef ? redactSecrets(m, aiStoreRef.secrets()) : m),
+    redact: (m) => redactSecrets(m, [...(aiStoreRef?.secrets() ?? []), ...(xyzRef?.secrets() ?? [])]),
   });
   const dbPath = opts.dbPath ?? path.join(config.dataDir, 'xiaoagent.db');
   const db = new AppDatabase(dbPath);
@@ -118,6 +120,10 @@ export async function buildApp(
   const localMusic = new LocalMusicIndex(media);
   resolver.setLocalSearcher((q, mode, limit) => localMusic.search(q, mode, limit));
   const podcasts = new PodcastService(db, (m) => logger.info('media', m), () => db.getSettings().allowPrivateNetwork);
+  // ADR-011: optional 小宇宙 account
+  const xyz = new XiaoyuzhouClient(db, config.dataDir, (m) => logger.info('media', m));
+  xyzRef = xyz;
+  podcasts.setXiaoyuzhou(xyz);
   if (opts.startSources !== false) podcasts.startSchedule();
   const audioLib = new AudioLibrary(db, media, podcasts, (m) => logger.info('media', m));
   const directMedia: DirectMedia = {
@@ -1152,6 +1158,66 @@ export async function buildApp(
   });
 
   app.get('/api/podcasts', async () => ({ podcasts: podcasts.list() }));
+
+  // ---- 小宇宙 account (ADR-011) ----
+  const xyzFail = (reply: import('fastify').FastifyReply, e: unknown) =>
+    reply.code(e instanceof XyzError && e.status === 401 ? 401 : 400).send({ error: (e as Error).message });
+
+  app.get('/api/xiaoyuzhou/account', async () => ({ account: xyz.view() }));
+
+  app.post<{ Body: { phone?: string; password?: string } }>('/api/xiaoyuzhou/send-code', async (req, reply) => {
+    if (!requireJson(req)) return reply.code(415).send({ error: '需要 JSON 请求' });
+    const err = checkAiPassword(req.body?.password);
+    if (err) return reply.code(403).send({ error: err, needPassword: true });
+    try {
+      await xyz.sendCode(req.body?.phone ?? '');
+      return { ok: true };
+    } catch (e) {
+      return xyzFail(reply, e);
+    }
+  });
+
+  app.post<{ Body: { phone?: string; code?: string; password?: string } }>('/api/xiaoyuzhou/login', async (req, reply) => {
+    if (!requireJson(req)) return reply.code(415).send({ error: '需要 JSON 请求' });
+    const err = checkAiPassword(req.body?.password);
+    if (err) return reply.code(403).send({ error: err, needPassword: true });
+    try {
+      return { account: await xyz.login(req.body?.phone ?? '', req.body?.code ?? '') };
+    } catch (e) {
+      return xyzFail(reply, e);
+    }
+  });
+
+  app.post('/api/xiaoyuzhou/logout', async () => {
+    xyz.logout();
+    return { account: xyz.view() };
+  });
+
+  app.get<{ Querystring: { q?: string } }>('/api/xiaoyuzhou/search', async (req, reply) => {
+    try {
+      return { results: await xyz.searchPodcasts(req.query.q ?? '') };
+    } catch (e) {
+      return xyzFail(reply, e);
+    }
+  });
+
+  app.get('/api/xiaoyuzhou/subscriptions', async (_req, reply) => {
+    try {
+      const mine = await xyz.listSubscriptions();
+      const have = new Set(podcasts.list().map((p) => podcasts.xyzPidFor(p.id, p.feedUrl)));
+      return { results: mine.map((p) => ({ ...p, subscribed: have.has(p.pid) })) };
+    } catch (e) {
+      return xyzFail(reply, e);
+    }
+  });
+
+  app.post<{ Body: { pid?: string } }>('/api/xiaoyuzhou/subscribe', async (req, reply) => {
+    try {
+      return { podcast: await podcasts.subscribeXyz(String(req.body?.pid ?? '')) };
+    } catch (e) {
+      return xyzFail(reply, e);
+    }
+  });
 
   app.post<{ Body: { feedUrl?: string; appleId?: string } }>('/api/podcasts', async (req, reply) => {
     try {

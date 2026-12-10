@@ -242,6 +242,123 @@ async function unsubscribe(a: AudioAlbum) {
   await load();
 }
 
+// ---- 小宇宙 account (ADR-011) ----
+interface XyzAccount {
+  loggedIn: boolean;
+  expired: boolean;
+  phone: string | null;
+  nickname: string | null;
+}
+interface XyzPodcast {
+  pid: string;
+  title: string;
+  author: string | null;
+  imageUrl: string | null;
+  episodeCount: number | null;
+  subscribed?: boolean;
+}
+const xyzAccount = ref<XyzAccount | null>(null);
+const xyzPhone = ref('');
+const xyzCode = ref('');
+const xyzPassword = ref('');
+const xyzCodeSent = ref(0);
+const xyzBusy = ref<string | null>(null);
+const xyzError = ref<string | null>(null);
+const xyzResults = ref<XyzPodcast[]>([]);
+const xyzMode = ref<'search' | 'mine'>('search');
+const xyzQuery = ref('');
+let codeTimer: ReturnType<typeof setInterval> | null = null;
+
+async function loadXyz() {
+  try {
+    xyzAccount.value = (await api<{ account: XyzAccount }>('/api/xiaoyuzhou/account')).account;
+  } catch {
+    xyzAccount.value = null;
+  }
+}
+onMounted(() => void loadXyz());
+
+async function xyzCall<T>(key: string, fn: () => Promise<T>): Promise<T | null> {
+  xyzBusy.value = key;
+  xyzError.value = null;
+  try {
+    return await fn();
+  } catch (e) {
+    xyzError.value = (e as Error).message;
+    if (/过期|未登录/.test(xyzError.value)) void loadXyz();
+    return null;
+  } finally {
+    xyzBusy.value = null;
+  }
+}
+
+async function xyzSendCode() {
+  const ok = await xyzCall('code', () =>
+    api('/api/xiaoyuzhou/send-code', { method: 'POST', body: JSON.stringify({ phone: xyzPhone.value, password: xyzPassword.value }) })
+  );
+  if (ok === null) return;
+  xyzCodeSent.value = 60;
+  if (codeTimer) clearInterval(codeTimer);
+  codeTimer = setInterval(() => {
+    xyzCodeSent.value -= 1;
+    if (xyzCodeSent.value <= 0 && codeTimer) clearInterval(codeTimer);
+  }, 1000);
+  emit('notify', '验证码已发送');
+}
+
+async function xyzLogin() {
+  const r = await xyzCall('login', () =>
+    api<{ account: XyzAccount }>('/api/xiaoyuzhou/login', {
+      method: 'POST',
+      body: JSON.stringify({ phone: xyzPhone.value, code: xyzCode.value, password: xyzPassword.value }),
+    })
+  );
+  if (!r) return;
+  xyzAccount.value = r.account;
+  xyzCode.value = '';
+  xyzPassword.value = '';
+  emit('notify', `已登录小宇宙${r.account.nickname ? `：${r.account.nickname}` : ''}`);
+  void xyzLoadMine();
+}
+
+async function xyzLogout() {
+  const ok = await confirmDialog({ title: '退出小宇宙账号？', message: '已订阅的节目不受影响；之后小宇宙节目改回用 Apple 目录更新。', confirmText: '退出' });
+  if (!ok) return;
+  xyzAccount.value = (await api<{ account: XyzAccount }>('/api/xiaoyuzhou/logout', { method: 'POST' })).account;
+  xyzResults.value = [];
+}
+
+async function xyzSearch() {
+  if (!xyzQuery.value.trim()) return;
+  xyzMode.value = 'search';
+  const r = await xyzCall('search', () => api<{ results: XyzPodcast[] }>(`/api/xiaoyuzhou/search?q=${encodeURIComponent(xyzQuery.value.trim())}`));
+  if (r) xyzResults.value = r.results;
+}
+
+async function xyzLoadMine() {
+  xyzMode.value = 'mine';
+  const r = await xyzCall('mine', () => api<{ results: XyzPodcast[] }>('/api/xiaoyuzhou/subscriptions'));
+  if (r) xyzResults.value = r.results;
+}
+
+async function xyzSubscribe(p: XyzPodcast) {
+  const r = await xyzCall(`sub:${p.pid}`, () =>
+    api<{ podcast: PodcastSubscription }>('/api/xiaoyuzhou/subscribe', { method: 'POST', body: JSON.stringify({ pid: p.pid }) })
+  );
+  if (!r) return;
+  p.subscribed = true;
+  emit('notify', `已订阅：${r.podcast.title}（${r.podcast.episodeCount} 期）`);
+  await load();
+}
+
+async function xyzImportAll() {
+  const todo = xyzResults.value.filter((p) => !p.subscribed);
+  if (!todo.length) return;
+  const ok = await confirmDialog({ title: `导入 ${todo.length} 个小宇宙订阅？`, message: '会逐个拉取完整单集列表，可能需要一两分钟。', confirmText: '全部导入' });
+  if (!ok) return;
+  for (const p of todo) await xyzSubscribe(p);
+}
+
 const podcastOf = (id: string) => podcasts.value.find((p) => p.id === id);
 const isCurrentEpisode = (e: AudioEpisode) => openAlbum.value?.progress?.episodeIndex === e.index;
 </script>
@@ -321,11 +438,72 @@ const isCurrentEpisode = (e: AudioEpisode) => openAlbum.value?.progress?.episode
           </div>
         </div>
         <form class="flex gap-2" @submit.prevent="subscribe({ feedUrl: rssUrl }, 'rss')">
-          <input v-model="rssUrl" class="input font-mono text-xs" placeholder="或直接粘贴 RSS 地址 / Apple 播客网页链接" spellcheck="false" />
+          <input v-model="rssUrl" class="input font-mono text-xs" placeholder="或直接粘贴 RSS 地址 / Apple 播客链接 / 小宇宙节目链接" spellcheck="false" />
           <button class="btn btn-secondary shrink-0" :disabled="!rssUrl.trim() || subscribing !== null">
             <LoaderCircle v-if="subscribing === 'rss'" class="animate-spin" /><Plus v-else /> 订阅
           </button>
         </form>
+        <!-- 小宇宙 account (ADR-011) -->
+        <div class="space-y-2.5 rounded-xl border border-white/[0.06] bg-slate-950/40 p-3">
+          <div class="flex items-center justify-between gap-2">
+            <div class="text-xs text-slate-200">
+              小宇宙账号
+              <span v-if="xyzAccount?.loggedIn" class="ml-1 text-emerald-300">已登录 {{ xyzAccount.nickname || '' }} {{ xyzAccount.phone }}</span>
+              <span v-else-if="xyzAccount?.expired" class="ml-1 text-amber-300">登录已过期，请重新登录</span>
+              <span v-else class="ml-1 text-slate-500">未登录 · 登录后可完整获取小宇宙节目、导入你的订阅</span>
+            </div>
+            <button v-if="xyzAccount?.loggedIn" class="btn btn-ghost btn-sm" @click="xyzLogout">退出</button>
+          </div>
+
+          <form v-if="!xyzAccount?.loggedIn" class="grid gap-2 sm:grid-cols-[1fr_auto_1fr_1fr_auto]" autocomplete="off" @submit.prevent="xyzLogin">
+            <input v-model="xyzPhone" class="input" inputmode="tel" placeholder="手机号" />
+            <button type="button" class="btn btn-secondary btn-sm" :disabled="!xyzPhone || !xyzPassword || xyzCodeSent > 0 || xyzBusy !== null" @click="xyzSendCode">
+              <LoaderCircle v-if="xyzBusy === 'code'" class="animate-spin" />
+              {{ xyzCodeSent > 0 ? `${xyzCodeSent}s` : '发送验证码' }}
+            </button>
+            <input v-model="xyzCode" class="input" inputmode="numeric" placeholder="短信验证码" maxlength="8" />
+            <input v-model="xyzPassword" type="password" class="input" autocomplete="current-password" placeholder="管理员密码" />
+            <button class="btn btn-primary btn-sm" :disabled="!xyzPhone || !xyzCode || !xyzPassword || xyzBusy !== null">
+              <LoaderCircle v-if="xyzBusy === 'login'" class="animate-spin" /> 登录
+            </button>
+          </form>
+
+          <template v-else>
+            <div class="flex flex-wrap gap-2">
+              <form class="flex min-w-0 flex-1 gap-2" @submit.prevent="xyzSearch">
+                <input v-model="xyzQuery" class="input" placeholder="在小宇宙里搜索节目" />
+                <button class="btn btn-secondary btn-sm shrink-0" :disabled="!xyzQuery.trim() || xyzBusy !== null">
+                  <LoaderCircle v-if="xyzBusy === 'search'" class="animate-spin" /><Search v-else /> 搜索
+                </button>
+              </form>
+              <button class="btn btn-secondary btn-sm" :disabled="xyzBusy !== null" @click="xyzLoadMine">
+                <LoaderCircle v-if="xyzBusy === 'mine'" class="animate-spin" /> 我的小宇宙订阅
+              </button>
+            </div>
+            <div v-if="xyzResults.length" class="max-h-72 divide-y divide-white/[0.04] overflow-y-auto rounded-lg border border-white/[0.05]">
+              <div v-if="xyzMode === 'mine'" class="flex items-center justify-between px-3 py-1.5 text-[11px] text-slate-500">
+                <span>共 {{ xyzResults.length }} 个，未导入 {{ xyzResults.filter((p) => !p.subscribed).length }} 个</span>
+                <button class="btn btn-ghost btn-sm" :disabled="xyzBusy !== null || !xyzResults.some((p) => !p.subscribed)" @click="xyzImportAll">全部导入</button>
+              </div>
+              <div v-for="p in xyzResults" :key="p.pid" class="flex items-center gap-3 px-3 py-2">
+                <CoverArt :src="p.imageUrl ?? undefined" size="size-9" />
+                <div class="min-w-0 flex-1 text-xs">
+                  <div class="truncate font-medium text-slate-100">{{ p.title }}</div>
+                  <div class="truncate text-slate-500">{{ p.author || '—' }}{{ p.episodeCount ? ` · ${p.episodeCount} 期` : '' }}</div>
+                </div>
+                <span v-if="p.subscribed" class="chip chip-ok text-[11px]"><CircleCheck /> 已订阅</span>
+                <button v-else class="btn btn-secondary btn-sm shrink-0" :disabled="xyzBusy !== null" @click="xyzSubscribe(p)">
+                  <LoaderCircle v-if="xyzBusy === `sub:${p.pid}`" class="animate-spin" /><Plus v-else /> 订阅
+                </button>
+              </div>
+            </div>
+          </template>
+          <p v-if="xyzError" class="rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-300">{{ xyzError }}</p>
+          <p class="text-[11px] leading-relaxed text-slate-500">
+            使用小宇宙 App 的非公开接口（参考 xiaoyuzhou-desktop），接口可能随 App 升级失效，账号存在被限制的风险。登录凭证加密保存在服务器，手机号只保留打码形式。
+          </p>
+        </div>
+
         <p v-if="subscribeError" class="rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-300">{{ subscribeError }}</p>
         <p class="text-[11px] text-slate-500">小宇宙托管的 RSS 不允许服务器抓取：会先找同名节目的其他公开 RSS，没有就用 Apple 播客目录里的单集（最多最近 200 期）。</p>
       </div>

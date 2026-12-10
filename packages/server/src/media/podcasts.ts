@@ -9,6 +9,7 @@ import type { ApplePodcastResult, PodcastSubscription } from '@xiaoagent/shared'
 import type { AppDatabase } from '../db/index.js';
 import { assertOutboundUrlAllowed } from '../net/ssrf.js';
 import { parseDurationText } from './episodes.js';
+import { xyzPidFromUrl, type XiaoyuzhouClient } from './xiaoyuzhou.js';
 
 const UA = 'XiaoAgent/1.0 (+podcast; self-hosted speaker bridge)';
 const MAX_FEED_BYTES = 30 * 1024 * 1024;
@@ -167,12 +168,62 @@ export class PodcastService {
   private timer: NodeJS.Timeout | null = null;
   private listeners = new Set<() => void>();
 
+  private xyz: XiaoyuzhouClient | null = null;
+
   constructor(
     private readonly db: AppDatabase,
     private readonly log: (m: string) => void = () => {},
     /** Same switch as 音源 (设置 → 允许内网): self-hosted feeds on the LAN. */
     private readonly allowPrivate: () => boolean = () => false
   ) {}
+
+  /** ADR-011: optional 小宇宙 account for full episode lists of 小宇宙-hosted shows. */
+  setXiaoyuzhou(client: XiaoyuzhouClient | null): void {
+    this.xyz = client;
+  }
+
+  /** 小宇宙 pid behind a subscription (its RSS host, its web link, or its Apple-listed audio). */
+  xyzPidFor(podcastId: string, feedUrl: string): string | null {
+    if (feedUrl.startsWith('xyz:')) return feedUrl.slice(4);
+    const direct = xyzPidFromUrl(feedUrl);
+    if (direct) return direct;
+    const row = this.db.db.prepare('SELECT url FROM podcast_episodes WHERE podcast_id = ? LIMIT 1').get(podcastId) as { url: string } | undefined;
+    return row ? xyzPidFromUrl(row.url) : null;
+  }
+
+  private async feedFromXyz(pid: string): Promise<ParsedFeed> {
+    const { podcast, episodes } = await this.xyz!.listEpisodes(pid);
+    if (episodes.length === 0) throw new Error('小宇宙里这档节目没有可播放的单集');
+    return {
+      title: podcast?.title ?? '未命名播客',
+      author: podcast?.author ?? null,
+      imageUrl: podcast?.imageUrl ?? null,
+      description: podcast?.description ?? null,
+      episodes: episodes.map((e) => ({ guid: e.eid, title: e.title, pubTs: e.pubTs, url: e.url, mime: null, durationSec: e.durationSec, size: null })),
+    };
+  }
+
+  /** Subscribe to a 小宇宙 show by pid (needs the account). Reuses an existing subscription of the same show. */
+  async subscribeXyz(pid: string): Promise<PodcastSubscription> {
+    if (!this.xyz?.isLoggedIn()) throw new Error('请先登录小宇宙账号');
+    if (!/^[0-9a-f]{24}$/i.test(pid)) throw new Error('无法识别的小宇宙节目');
+    const feed = await this.feedFromXyz(pid);
+    // Same show already subscribed via its blocked RSS / Apple directory? upgrade that row in place.
+    const existing = this.list().find((p) => this.xyzPidFor(p.id, p.feedUrl) === pid.toLowerCase());
+    const id = existing?.id ?? podcastId(`xyz:${pid}`);
+    this.db.db
+      .prepare(
+        `INSERT INTO podcasts (id, feed_url, title, author, image_url, description, apple_id, last_fetch_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET title = excluded.title, author = excluded.author, image_url = excluded.image_url,
+           description = excluded.description, last_fetch_at = excluded.last_fetch_at, last_error = NULL`
+      )
+      .run(id, existing?.feedUrl ?? `xyz:${pid}`, feed.title, feed.author, feed.imageUrl, feed.description, Date.now(), Date.now());
+    this.storeEpisodes(id, feed);
+    this.log(`podcast: subscribed 「${feed.title}」 via 小宇宙 (${feed.episodes.length} episodes)`);
+    this.changed();
+    return this.get(id)!;
+  }
 
   onChange(cb: () => void): () => void {
     this.listeners.add(cb);
@@ -304,7 +355,13 @@ export class PodcastService {
       appleId = r.appleId;
     }
     if (/xiaoyuzhoufm\.com\//.test(feedUrl)) {
-      throw new Error('小宇宙链接暂不支持直接订阅：请在 Apple 播客里搜索同名节目，或粘贴它的 RSS 地址');
+      const pid = xyzPidFromUrl(feedUrl);
+      if (pid && this.xyz?.isLoggedIn()) return this.subscribeXyz(pid);
+      throw new Error(
+        /xiaoyuzhoufm\.com\/episode\//.test(feedUrl)
+          ? '这是单集链接：请粘贴节目页链接（xiaoyuzhoufm.com/podcast/…）'
+          : '小宇宙节目链接需要先登录小宇宙账号（有声与播客 → 小宇宙账号），或改用 Apple 播客链接'
+      );
     }
     if (!/^https?:\/\//i.test(feedUrl)) throw new Error('请填写 RSS 地址（http/https）');
     let feed: ParsedFeed;
@@ -346,13 +403,35 @@ export class PodcastService {
    * RSS first; when the publisher blocks servers (小宇宙) and the show is in Apple's directory,
    * fall back to Apple's episode list. When `rssOnly`, the RSS error is thrown as is.
    */
-  private async loadFeed(feedUrl: string, appleId: string | null, rssOnly = false): Promise<ParsedFeed> {
+  private async loadFeed(feedUrl: string, appleId: string | null, rssOnly = false, podcastIdForXyz?: string): Promise<ParsedFeed> {
+    if (feedUrl.startsWith('xyz:')) {
+      if (!this.xyz?.isLoggedIn()) throw new Error('小宇宙账号未登录或已过期：重新登录后即可更新');
+      return this.feedFromXyz(feedUrl.slice(4));
+    }
     try {
       return parsePodcastFeed(await fetchText(feedUrl, 20_000, MAX_FEED_BYTES, this.allowPrivate()));
     } catch (e) {
+      // Blocked 小宇宙 RSS + logged-in account → the complete list from 小宇宙 itself.
+      const pid = podcastIdForXyz ? this.xyzPidFor(podcastIdForXyz, feedUrl) : xyzPidFromUrl(feedUrl);
+      if (pid && this.xyz?.isLoggedIn() && !rssOnly) {
+        const feed = await this.feedFromXyz(pid).catch((xe: Error) => {
+          this.log(`podcast: 小宇宙 list for ${pid} failed: ${xe.message}`);
+          return null;
+        });
+        if (feed) return feed;
+      }
       if (!appleId || rssOnly) throw e;
       const feed = await feedFromAppleEpisodes(appleId).catch(() => null);
       if (!feed || feed.episodes.length === 0) throw e;
+      // Apple lists 小宇宙 audio as dts-api.xiaoyuzhoufm.com/track/<pid>/…: with the account, get the full list.
+      const applePid = feed.episodes.map((ep) => xyzPidFromUrl(ep.url)).find(Boolean);
+      if (applePid && this.xyz?.isLoggedIn()) {
+        const full = await this.feedFromXyz(applePid).catch(() => null);
+        if (full && full.episodes.length >= feed.episodes.length) {
+          this.log(`podcast: RSS ${feedUrl} blocked; using 小宇宙 account (${full.episodes.length} episodes)`);
+          return full;
+        }
+      }
       this.log(`podcast: RSS ${feedUrl} unavailable (${(e as Error).message}); using Apple directory (${feed.episodes.length} episodes)`);
       return feed;
     }
@@ -363,7 +442,7 @@ export class PodcastService {
     if (!p) throw new Error('播客不存在');
     try {
       const appleId = (this.db.db.prepare('SELECT apple_id FROM podcasts WHERE id = ?').get(id) as { apple_id: string | null } | undefined)?.apple_id ?? null;
-      const feed = await this.loadFeed(p.feedUrl, appleId);
+      const feed = await this.loadFeed(p.feedUrl, appleId, false, id);
       this.db.db
         .prepare('UPDATE podcasts SET title = ?, author = ?, image_url = ?, last_fetch_at = ?, last_error = NULL WHERE id = ?')
         .run(feed.title, feed.author, feed.imageUrl, Date.now(), id);

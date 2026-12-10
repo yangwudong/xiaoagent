@@ -6,14 +6,11 @@
  * - Keys are write-only over the API: reads return a masked hint, never the plaintext.
  * - First start with an empty store imports AI_* / TAVILY_API_KEY from the environment.
  */
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
+import { seal, unseal } from '../secrets.js';
 import type { AppDatabase } from '../db/index.js';
 import { DEFAULT_FALLBACK_MODEL, DEFAULT_MODEL, DEFAULT_ROLE_NAME, loadAiConfig, type AiConfig } from './huajuan.js';
 
 const SETTING_KEY = 'ai_config';
-const ENC_PREFIX = 'v1:';
 
 interface StoredAiConfig {
   enabled: boolean;
@@ -86,7 +83,6 @@ function normalizeBaseUrl(raw: string): string {
 }
 
 export class AiConfigStore {
-  private masterKey: Buffer | null = null;
   private cache: { cfg: AiConfig | null; error: string | null } | null = null;
   private listeners = new Set<(cfg: AiConfig | null) => void>();
 
@@ -239,41 +235,12 @@ export class AiConfigStore {
     this.db.setSettingRaw(SETTING_KEY, JSON.stringify(st));
   }
 
-  private key(): Buffer {
-    if (this.masterKey) return this.masterKey;
-    const file = path.join(this.dataDir, 'secret.key');
-    if (fs.existsSync(file)) {
-      const k = Buffer.from(fs.readFileSync(file, 'utf8').trim(), 'base64');
-      if (k.length !== 32) throw new Error(`${file} is not a 32-byte base64 key`);
-      this.masterKey = k;
-    } else {
-      const k = crypto.randomBytes(32);
-      fs.mkdirSync(this.dataDir, { recursive: true });
-      fs.writeFileSync(file, k.toString('base64') + '\n', { mode: 0o600, flag: 'wx' });
-      this.masterKey = k;
-    }
-    return this.masterKey;
-  }
-
   private encrypt(plain: string, field: string): string {
-    const iv = crypto.randomBytes(12);
-    const c = crypto.createCipheriv('aes-256-gcm', this.key(), iv);
-    c.setAAD(Buffer.from(`xiaoagent:ai:${field}`));
-    const ct = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
-    return ENC_PREFIX + [iv, c.getAuthTag(), ct].map((b) => b.toString('base64')).join(':');
+    return seal(this.dataDir, plain, `xiaoagent:ai:${field}`);
   }
 
   private tryDecrypt(enc: string, field: string): string | null {
-    try {
-      if (!enc.startsWith(ENC_PREFIX)) return null;
-      const [iv, tag, ct] = enc.slice(ENC_PREFIX.length).split(':').map((s) => Buffer.from(s, 'base64'));
-      const d = crypto.createDecipheriv('aes-256-gcm', this.key(), iv);
-      d.setAAD(Buffer.from(`xiaoagent:ai:${field}`));
-      d.setAuthTag(tag);
-      return Buffer.concat([d.update(ct), d.final()]).toString('utf8');
-    } catch {
-      return null;
-    }
+    return unseal(this.dataDir, enc, `xiaoagent:ai:${field}`);
   }
 }
 
