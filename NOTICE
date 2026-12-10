@@ -17,7 +17,9 @@ Third-Party Notices
             modified for Node.js 26 ESM/TypeScript without Electron dependencies.
             The 发现 module packages/server/src/search/discover.ts follows the
             endpoints of musicSdk/{wy,tx}/{leaderboard,songList}.js, re-implemented
-            against the plain (non-encrypted) web APIs.
+            against the plain (non-encrypted) web APIs. Lyrics in
+            packages/server/src/search/lyrics.ts follow musicSdk/{wy,tx}/lyric.js
+            the same way.
 
 2. any-listen (Extension Interface Compatibility)
    This project does NOT include any code from any-listen.

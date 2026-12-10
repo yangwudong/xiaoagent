@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
   AlarmClock,
   BookHeadphones,
   CirclePlay,
   Headphones,
+  Heart,
   ListMusic,
   LoaderCircle,
   Pause,
@@ -18,7 +19,7 @@ import {
   VolumeX,
   X,
 } from '@lucide/vue';
-import type { AudioAlbum, AudioEpisode } from '@xiaoagent/shared';
+import type { AudioAlbum, AudioEpisode, TrackCandidate } from '@xiaoagent/shared';
 import { api, formatMs } from '../api';
 import {
   closePlayer,
@@ -124,6 +125,151 @@ const subtitle = computed(() => {
   return [t?.artist, t?.album].filter(Boolean).join(' · ');
 });
 
+// ---- 收藏 (我喜欢的音乐) ----
+const favItems = ref(new Map<string, string>()); // `${platform}:${id}` → itemId
+const favBusy = ref(false);
+const trackKey = (t: TrackCandidate) => `${t.platform}:${t.id}`;
+const canFavorite = computed(() => Boolean(webPlayer.track) && !webPlayer.album);
+const isFav = computed(() => (webPlayer.track ? favItems.value.has(trackKey(webPlayer.track)) : false));
+
+async function loadFavorites() {
+  try {
+    const r = await api<{ playlist: { tracks: Array<{ itemId: string; track: TrackCandidate }> } }>('/api/playlists/favorites');
+    favItems.value = new Map(r.playlist.tracks.map((t) => [trackKey(t.track), t.itemId]));
+  } catch {
+    /* ignore */
+  }
+}
+onMounted(() => void loadFavorites());
+watch(() => webPlayer.track && trackKey(webPlayer.track), () => void loadFavorites());
+
+async function toggleFavorite() {
+  const t = webPlayer.track;
+  if (!t || favBusy.value) return;
+  favBusy.value = true;
+  try {
+    const itemId = favItems.value.get(trackKey(t));
+    if (itemId) {
+      await api(`/api/playlists/favorites/tracks/${itemId}`, { method: 'DELETE' });
+      emit('notify', `已取消收藏：${t.title}`);
+    } else {
+      await api('/api/playlists/favorites/tracks', { method: 'POST', body: JSON.stringify({ track: t }) });
+      emit('notify', `已收藏到「我喜欢的音乐」：${t.title}`);
+    }
+    await loadFavorites();
+  } catch (e) {
+    emit('notify', (e as Error).message, true);
+  } finally {
+    favBusy.value = false;
+  }
+}
+
+// ---- 歌词 (ADR-014) ----
+interface LyricLine {
+  ms: number;
+  text: string;
+  trans?: string;
+}
+const lyricLines = ref<LyricLine[]>([]);
+const lyricState = ref<'idle' | 'loading' | 'none' | 'ok'>('idle');
+const lyricSource = ref<string | null>(null);
+const lyricBox = ref<HTMLElement | null>(null);
+let lyricFor = '';
+
+function parseLrc(text: string): Map<number, string> {
+  const out = new Map<number, string>();
+  let offset = 0;
+  for (const raw of text.split(/\r?\n/)) {
+    const off = /^\s*\[offset:\s*([+-]?\d+)\s*\]/i.exec(raw);
+    if (off) offset = Number(off[1]);
+    const tags = [...raw.matchAll(/\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g)];
+    if (!tags.length) continue;
+    const body = raw.replace(/^(\s*\[[^\]]*\])+/, '').trim();
+    for (const m of tags) {
+      const frac = m[3] ? Number(m[3].padEnd(3, '0').slice(0, 3)) : 0;
+      out.set(Math.max(0, Number(m[1]) * 60_000 + Number(m[2]) * 1000 + frac - offset), body);
+    }
+  }
+  return out;
+}
+
+async function loadLyrics(t: TrackCandidate | null) {
+  const key = t && !webPlayer.album ? `${trackKey(t)}:${t.title}` : '';
+  if (key === lyricFor) return;
+  lyricFor = key;
+  lyricLines.value = [];
+  lyricSource.value = null;
+  if (!t || !key) {
+    lyricState.value = 'idle';
+    return;
+  }
+  lyricState.value = 'loading';
+  try {
+    const r = await api<{ lyric: { lrc: string; tlrc: string | null; source: string } | null }>('/api/lyrics', {
+      method: 'POST',
+      body: JSON.stringify({ track: t }),
+    });
+    if (lyricFor !== key) return;
+    if (!r.lyric) {
+      lyricState.value = 'none';
+      return;
+    }
+    const main = parseLrc(r.lyric.lrc);
+    const trans = r.lyric.tlrc ? parseLrc(r.lyric.tlrc) : new Map<number, string>();
+    lyricLines.value = [...main.entries()]
+      .filter(([, text]) => text)
+      .sort((a, b) => a[0] - b[0])
+      .map(([ms, text]) => ({ ms, text, trans: trans.get(ms) || undefined }));
+    lyricSource.value = { local: '本地 LRC', wy: '网易云', tx: 'QQ音乐' }[r.lyric.source] ?? r.lyric.source;
+    lyricState.value = lyricLines.value.length ? 'ok' : 'none';
+  } catch {
+    if (lyricFor === key) lyricState.value = 'none';
+  }
+}
+watch(() => webPlayer.track, (t) => void loadLyrics(t), { immediate: true });
+
+// Smooth clock between position updates (the Mac app pushes about once a second).
+const now = ref(Date.now());
+let lastPos = { ms: 0, at: Date.now() };
+watch(() => webPlayer.positionMs, (ms) => (lastPos = { ms, at: Date.now() }));
+const timer = setInterval(() => (now.value = Date.now()), 200);
+onUnmounted(() => clearInterval(timer));
+const lyricPos = computed(() => {
+  if (dragging.value !== null) return dragging.value;
+  if (!webPlayer.playing) return webPlayer.positionMs;
+  return lastPos.ms + Math.min(2000, (now.value - lastPos.at) * webPlayer.rate);
+});
+const activeLine = computed(() => {
+  const lines = lyricLines.value;
+  const p = lyricPos.value + 150;
+  let lo = 0;
+  let hi = lines.length - 1;
+  let ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (lines[mid]!.ms <= p) {
+      ans = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  return ans;
+});
+const lyricFollow = ref(true);
+let followTimer: ReturnType<typeof setTimeout> | null = null;
+function pauseFollow() {
+  lyricFollow.value = false;
+  if (followTimer) clearTimeout(followTimer);
+  followTimer = setTimeout(() => (lyricFollow.value = true), 4000);
+}
+watch(activeLine, (i) => {
+  if (!lyricFollow.value || i < 0) return;
+  void nextTick(() => {
+    const box = lyricBox.value;
+    const el = box?.querySelector<HTMLElement>(`[data-line="${i}"]`);
+    if (box && el) box.scrollTo({ top: el.offsetTop - box.clientHeight / 2 + el.clientHeight / 2, behavior: 'smooth' });
+  });
+});
+
 const sleepLeft = computed(() => (webPlayer.sleepAt ? Math.max(1, Math.ceil((webPlayer.sleepAt - Date.now()) / 60_000)) : 0));
 const hasQueue = computed(() => !webPlayer.album && webPlayer.queue.length > 1);
 </script>
@@ -147,7 +293,21 @@ const hasQueue = computed(() => !webPlayer.album && webPlayer.queue.length > 1);
               <PlatformBadge :platform="webPlayer.track.platform" size="xs" />
               <span v-if="webPlayer.sleepAt" class="chip chip-warn text-[11px]"><AlarmClock class="size-3" /> {{ sleepLeft }} 分钟后停止</span>
             </div>
-            <h2 class="truncate text-2xl font-semibold text-white" :title="webPlayer.track.title">{{ webPlayer.track.title }}</h2>
+            <div class="flex items-center gap-2">
+              <h2 class="min-w-0 truncate text-2xl font-semibold text-white" :title="webPlayer.track.title">{{ webPlayer.track.title }}</h2>
+              <button
+                v-if="canFavorite"
+                class="btn-icon shrink-0"
+                :class="isFav ? 'text-pink-400' : 'text-slate-400 hover:text-pink-400'"
+                :data-tip="isFav ? '取消收藏' : '收藏到「我喜欢的音乐」'"
+                :aria-label="isFav ? '取消收藏' : '收藏当前歌曲'"
+                :aria-pressed="isFav"
+                :disabled="favBusy"
+                @click="toggleFavorite()"
+              >
+                <Heart :class="isFav ? 'fill-current' : ''" />
+              </button>
+            </div>
             <p class="truncate text-sm text-slate-400">{{ subtitle }}</p>
             <p v-if="webPlayer.error" class="text-xs text-rose-300">{{ webPlayer.error }}</p>
           </div>
@@ -235,6 +395,34 @@ const hasQueue = computed(() => !webPlayer.album && webPlayer.queue.length > 1);
             <button class="btn-icon text-slate-500" aria-label="停止" data-tip="停止并关闭" @click="closePlayer()"><Square /></button>
           </div>
         </div>
+
+        <!-- Lyrics (songs only) -->
+        <div v-if="!webPlayer.album" class="border-t border-white/[0.05]">
+          <div
+            v-if="lyricState === 'ok'"
+            ref="lyricBox"
+            class="lyrics relative h-[38vh] min-h-56 overflow-y-auto px-5 py-[16vh] text-center"
+            @wheel.passive="pauseFollow"
+            @touchmove.passive="pauseFollow"
+          >
+            <p
+              v-for="(l, i) in lyricLines"
+              :key="i"
+              :data-line="i"
+              class="cursor-pointer py-1.5 transition-all duration-300"
+              :class="i === activeLine ? 'scale-105 text-white' : 'text-slate-500 hover:text-slate-300'"
+              @dblclick="seekTo(l.ms)"
+            >
+              <span class="block text-[15px] leading-snug" :class="i === activeLine ? 'font-semibold' : ''">{{ l.text }}</span>
+              <span v-if="l.trans" class="block text-xs leading-snug" :class="i === activeLine ? 'text-brand-200' : 'text-slate-600'">{{ l.trans }}</span>
+            </p>
+          </div>
+          <div v-else class="px-5 py-6 text-center text-xs text-slate-500">
+            <LoaderCircle v-if="lyricState === 'loading'" class="mr-1 inline size-3.5 animate-spin" />
+            {{ lyricState === 'loading' ? '正在找歌词…' : lyricState === 'none' ? '没有找到这首歌的歌词' : '' }}
+          </div>
+          <p v-if="lyricState === 'ok'" class="px-5 pb-3 text-right text-[10px] text-slate-600">歌词来自 {{ lyricSource }} · 双击某行跳到这里</p>
+        </div>
       </template>
 
       <div v-else class="empty-state py-16">
@@ -320,3 +508,13 @@ const hasQueue = computed(() => !webPlayer.album && webPlayer.queue.length > 1);
     </div>
   </div>
 </template>
+
+<style scoped>
+.lyrics {
+  mask-image: linear-gradient(to bottom, transparent, #000 18%, #000 82%, transparent);
+  scrollbar-width: none;
+}
+.lyrics::-webkit-scrollbar {
+  display: none;
+}
+</style>

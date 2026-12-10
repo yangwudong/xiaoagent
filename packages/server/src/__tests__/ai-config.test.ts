@@ -186,6 +186,13 @@ describe('AI config API (ADR-008)', () => {
     expect((await ctx.app.inject({ method: 'GET', url: '/api/ai/config', headers: bearer })).statusCode).toBe(401);
   });
 
+  it('lyrics route requires login + JSON + a track (ADR-014)', async () => {
+    expect((await ctx.app.inject({ method: 'POST', url: '/api/lyrics', payload: { track: {} } })).statusCode).toBe(401);
+    expect((await ctx.app.inject({ method: 'POST', url: '/api/lyrics', headers: { cookie }, payload: {} })).statusCode).toBe(400);
+    const r = await ctx.app.inject({ method: 'POST', url: '/api/lyrics', headers: { cookie }, payload: { track: { id: 'e', platform: 'audio', title: 'x', artist: '' } } });
+    expect(r.json()).toEqual({ lyric: null });
+  });
+
   it('发现 routes validate platform / id and require login (ADR-013)', async () => {
     expect((await ctx.app.inject({ method: 'GET', url: '/api/discover/wy/charts' })).statusCode).toBe(401);
     expect((await ctx.app.inject({ method: 'GET', url: '/api/discover/kg/charts', headers: { cookie } })).statusCode).toBe(404);

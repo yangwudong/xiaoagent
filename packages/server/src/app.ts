@@ -32,6 +32,7 @@ import { PairError, PairingSession, scanSubnet } from './pairing/client.js';
 import { loadOrCreateServerTls } from './pairing/tls.js';
 import { SpectrumAnalyzer } from './stream/spectrum.js';
 import { DiscoverService, type DiscoverPlatform } from './search/discover.js';
+import { LyricsService } from './search/lyrics.js';
 import { MediaLibrary } from './media/library.js';
 import { LocalMusicIndex } from './media/local-music.js';
 import { AudioLibrary } from './media/audio-library.js';
@@ -782,6 +783,17 @@ export async function buildApp(
       return { results };
     }
   );
+
+  // ---- Lyrics for 本机播放 (ADR-014) ----
+  const lyrics = new LyricsService((t) => (t.platform === 'local' ? localMusic.resolvePath(String((t.rawMeta as { fileId?: unknown }).fileId ?? t.id)) : null));
+
+  app.post<{ Body: { track?: TrackCandidate } }>('/api/lyrics', async (req, reply) => {
+    if (!requireJson(req)) return reply.code(415).send({ error: '需要 JSON 请求' });
+    const t = req.body?.track;
+    if (!t || typeof t.title !== 'string' || typeof t.platform !== 'string') return reply.code(400).send({ error: '缺少曲目' });
+    reply.header('Cache-Control', 'private, max-age=3600');
+    return { lyric: await lyrics.get(t) };
+  });
 
   // ---- 发现 (ADR-013): charts + playlist square, NetEase / QQ ----
   const discover = new DiscoverService();
