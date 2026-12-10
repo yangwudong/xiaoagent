@@ -168,6 +168,7 @@ export async function buildApp(
         timeoutMs: 5000,
       }),
     onReadToEnd: (deviceId, audioId) => {
+      if (deviceId === 'web') return; // in-browser player
       playerManagerRef?.notifyStreamReadToEnd(deviceId, audioId);
     },
   });
@@ -1138,6 +1139,57 @@ export async function buildApp(
       }
     }
   );
+
+  // ---- In-browser player (web listening; same /s/:token stream proxy as the speakers) ----
+  const WEB_LISTENER = 'web';
+
+  /** Resolve any queue track to a short-lived stream URL the browser can play. */
+  app.post<{ Body: { track?: TrackCandidate; albumId?: string; episodeIndex?: number } }>('/api/web-player/stream', async (req, reply) => {
+    if (!requireJson(req)) return reply.code(415).send({ error: '需要 JSON 请求' });
+    let track = req.body?.track ?? null;
+    if (req.body?.albumId && typeof req.body.episodeIndex === 'number') {
+      track = audioLib.episodeTrackAt(req.body.albumId, req.body.episodeIndex);
+      if (!track) return reply.code(404).send({ error: '这一集不存在' });
+    }
+    if (!track) return reply.code(400).send({ error: '缺少曲目' });
+    const audioId = `web-${crypto.randomBytes(6).toString('hex')}`;
+    try {
+      if (['local', 'audio', 'podcast'].includes(String(track.platform))) {
+        const target = directMedia.resolve(track);
+        if (!target) return reply.code(409).send({ error: directMedia.unavailableReason(track) });
+        const rec =
+          target.kind === 'file'
+            ? await streamProxy.createLocalFileToken({ deviceId: WEB_LISTENER, audioId, filePath: target.path, track })
+            : streamProxy.createStreamToken({ deviceId: WEB_LISTENER, audioId, track, stream: { url: target.url, quality: '128k', sourceId: 'podcast', headers: {} } });
+        return { url: `/s/${rec.token}`, track };
+      }
+      const { track: resolved, stream } = await resolver.resolveWithCrossPlatformFallback(track, [], { qualityPref: ['320k', '128k'] });
+      const rec = streamProxy.createStreamToken({ deviceId: WEB_LISTENER, audioId, track: resolved, stream });
+      return { url: `/s/${rec.token}`, track: resolved };
+    } catch (e) {
+      return reply.code(502).send({ error: (e as Error).message });
+    }
+  });
+
+  /** Episode progress from the browser (shared with the speakers, ADR-010 §2). */
+  app.post<{ Body: { albumId?: string; episodeIndex?: number; positionMs?: number; completed?: boolean } }>(
+    '/api/web-player/progress',
+    async (req, reply) => {
+      if (!requireJson(req)) return reply.code(415).send({ error: '需要 JSON 请求' });
+      const { albumId, episodeIndex, positionMs, completed } = req.body ?? {};
+      if (!albumId || typeof episodeIndex !== 'number' || typeof positionMs !== 'number') return reply.code(400).send({ error: '参数不完整' });
+      // scope 'device' keeps a separate "web" record; 'home' writes the shared one
+      audioLib.saveProgress(albumId, WEB_LISTENER, episodeIndex, positionMs, Boolean(completed));
+      return { ok: true };
+    }
+  );
+
+  /** Where to start an album in the browser (saved progress, like 「继续听」 on a speaker). */
+  app.get<{ Params: { albumId: string } }>('/api/web-player/start/:albumId', async (req, reply) => {
+    const a = audioLib.get(req.params.albumId);
+    if (!a) return reply.code(404).send({ error: '专辑不存在' });
+    return audioLib.startPoint(a.id, WEB_LISTENER, null);
+  });
 
   app.post<{ Params: { deviceId: string }; Body: { minutes?: number | null } }>('/api/devices/:deviceId/sleep', async (req, reply) => {
     const session = playerManager.getSession(req.params.deviceId);

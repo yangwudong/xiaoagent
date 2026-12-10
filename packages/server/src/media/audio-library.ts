@@ -341,6 +341,14 @@ export class AudioLibrary {
     return { items, startQueueIndex: idx - from };
   }
 
+  /** Episode → queue track (also used by the in-browser player). */
+  episodeTrackAt(albumId: string, index: number): TrackCandidate | null {
+    const a = this.albums.get(albumId);
+    const e = a?.episodes[index];
+    if (!a || !e) return null;
+    return this.episodeTrack(a, e, a.picUrl ?? (a.picPath ? `/api/audio/albums/${a.id}/cover` : undefined));
+  }
+
   private episodeTrack(a: AlbumRec, e: Episode, cover: string | undefined): TrackCandidate {
     return {
       id: e.id,

@@ -28,6 +28,7 @@ import { api, formatMs } from '../api';
 import { confirmDialog } from '../confirm';
 import { AUDIO_CATEGORY_LABELS, formatAgo, formatHours, loadPref, savePref } from '../ui';
 import CoverArt from './ui/CoverArt.vue';
+import { playAlbumInBrowser, WEB_TARGET, webPlayer } from '../webPlayer';
 
 const props = defineProps<{ devices: DeviceWithPlayer[] }>();
 const emit = defineEmits<{ notify: [msg: string, isError?: boolean] }>();
@@ -69,6 +70,7 @@ const subscribing = ref<string | null>(null);
 watch(
   () => props.devices,
   (list) => {
+    if (targetDeviceId.value === WEB_TARGET) return;
     if (list.length > 0 && !list.some((d) => d.id === targetDeviceId.value)) {
       targetDeviceId.value = (list.find((d) => d.player.online) ?? list[0]).id;
     }
@@ -129,6 +131,16 @@ async function playAlbum(a: AudioAlbum, episodeIndex?: number) {
     return;
   }
   playing.value = `${a.id}:${episodeIndex ?? 'resume'}`;
+  if (targetDeviceId.value === WEB_TARGET) {
+    try {
+      await playAlbumInBrowser(a, episodeIndex);
+    } catch (e) {
+      emit('notify', (e as Error).message, true);
+    } finally {
+      playing.value = null;
+    }
+    return;
+  }
   try {
     await api(`/api/audio/albums/${a.id}/play`, {
       method: 'POST',
@@ -405,7 +417,15 @@ async function xyzImportAll() {
 }
 
 const podcastOf = (id: string) => podcasts.value.find((p) => p.id === id);
-const isCurrentEpisode = (e: AudioEpisode) => openAlbum.value?.progress?.episodeIndex === e.index;
+const isCurrentEpisode = (e: AudioEpisode) =>
+  webPlayer.album?.albumId === openAlbum.value?.id ? webPlayer.album?.index === e.index : openAlbum.value?.progress?.episodeIndex === e.index;
+// refresh progress shown in the list when the browser player moves on / pauses
+watch(
+  () => [webPlayer.album?.index, webPlayer.playing],
+  () => {
+    if (webPlayer.album) setTimeout(() => void load(), 800);
+  }
+);
 </script>
 
 <template>
@@ -422,8 +442,8 @@ const isCurrentEpisode = (e: AudioEpisode) => openAlbum.value?.progress?.episode
         </div>
         <label class="flex items-center gap-1.5 text-xs text-slate-500">
           <Speaker class="size-3.5" /> 播放到
-          <select v-model="targetDeviceId" class="select py-1 text-xs" :disabled="devices.length === 0">
-            <option v-if="devices.length === 0" value="">（暂无音箱）</option>
+          <select v-model="targetDeviceId" class="select py-1 text-xs">
+            <option :value="WEB_TARGET">🎧 本机（浏览器）</option>
             <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.player.online ? '●' : '○' }} {{ d.name }}</option>
           </select>
         </label>

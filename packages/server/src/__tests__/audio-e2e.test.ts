@@ -239,6 +239,28 @@ describe.skipIf(!hasFfmpeg)('有声 + 本地音乐 + 播客 end-to-end (ADR-009 
     expect(s.getSnapshot().currentSourceName).toBe('本地曲库');
   });
 
+  it('browser player: streams an episode, saves progress shared with the speakers', async () => {
+    const sxj = (await api('GET', '/api/audio/albums')).json.albums.find((a: any) => a.title === '三侠剑');
+    const st = await api('POST', '/api/web-player/stream', { albumId: sxj.id, episodeIndex: 1 });
+    expect(st.status).toBe(200);
+    expect(st.json.track).toMatchObject({ platform: 'audio', title: '第2回' });
+    expect(st.json.url).toMatch(/^\/s\//);
+    const res = await fetch(`${base}${st.json.url}`, { headers: { Range: 'bytes=0-9' } });
+    expect(res.status).toBe(206);
+    expect(res.headers.get('content-type')).toBe('audio/mpeg');
+
+    expect((await api('POST', '/api/web-player/progress', { albumId: sxj.id, episodeIndex: 1, positionMs: 4321 })).status).toBe(200);
+    const after = (await api('GET', '/api/audio/albums')).json.albums.find((a: any) => a.title === '三侠剑');
+    expect(after.progress).toMatchObject({ episodeIndex: 1, positionMs: 4321 });
+    expect((await api('GET', `/api/web-player/start/${sxj.id}`)).json).toEqual({ index: 1, positionMs: 1321 });
+
+    // songs from the local library resolve too; unauthenticated callers are rejected
+    const song = (await api('GET', `/api/search?q=${encodeURIComponent('晴天')}`)).json.results.find((r: any) => r.track.platform === 'local').track;
+    expect((await api('POST', '/api/web-player/stream', { track: song })).json.url).toMatch(/^\/s\//);
+    const anon = await fetch(`${base}/api/web-player/stream`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ track: song }) });
+    expect(anon.status).toBe(401);
+  });
+
   it('podcast: subscribe by RSS, newest first, plays the enclosure through the proxy', async () => {
     const sub = await api('POST', '/api/podcasts', { feedUrl: `${rssBase}/feed.xml` });
     expect(sub.json.error ?? null).toBeNull();

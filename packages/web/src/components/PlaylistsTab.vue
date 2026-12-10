@@ -25,6 +25,7 @@ import { api, formatMs } from '../api';
 import { confirmDialog } from '../confirm';
 import { formatAgo, loadPref, savePref } from '../ui';
 import CoverArt from './ui/CoverArt.vue';
+import { playTracksInBrowser, WEB_TARGET } from '../webPlayer';
 import PlatformBadge from './ui/PlatformBadge.vue';
 
 const props = defineProps<{
@@ -51,6 +52,7 @@ const playingKey = ref<string | null>(null);
 watch(
   () => props.devices,
   (list) => {
+    if (targetDeviceId.value === WEB_TARGET) return;
     if (list.length > 0 && !list.some((d) => d.id === targetDeviceId.value)) {
       targetDeviceId.value = (list.find((d) => d.player.online) ?? list[0]).id;
     }
@@ -95,6 +97,7 @@ onMounted(() => {
 });
 
 function requireDevice(): boolean {
+  if (targetDeviceId.value === WEB_TARGET) return true;
   if (!targetDeviceId.value) {
     emit('notify', '请先添加音箱', true);
     return false;
@@ -143,6 +146,18 @@ async function deletePlaylist(p: PlaylistDetail) {
 async function playPlaylist(id: string) {
   if (!requireDevice()) return;
   playingAll.value = true;
+  if (targetDeviceId.value === WEB_TARGET) {
+    try {
+      const tracks = detail.value?.id === id ? detail.value.tracks.map((t) => t.track) : [];
+      if (!tracks.length) throw new Error('歌单为空');
+      await playTracksInBrowser(tracks);
+    } catch (e) {
+      emit('notify', (e as Error).message, true);
+    } finally {
+      playingAll.value = false;
+    }
+    return;
+  }
   try {
     await api(`/api/playlists/${id}/play/${targetDeviceId.value}`, { method: 'POST' });
     emit('notify', `「${targetDevice.value?.name ?? '音箱'}」开始播放歌单`);
@@ -156,6 +171,16 @@ async function playPlaylist(id: string) {
 async function playTrack(track: TrackCandidate, key: string) {
   if (!requireDevice()) return;
   playingKey.value = key;
+  if (targetDeviceId.value === WEB_TARGET) {
+    try {
+      await playTracksInBrowser([track]);
+    } catch (e) {
+      emit('notify', (e as Error).message, true);
+    } finally {
+      if (playingKey.value === key) playingKey.value = null;
+    }
+    return;
+  }
   try {
     await api(`/api/devices/${targetDeviceId.value}/play`, {
       method: 'POST',
@@ -283,8 +308,8 @@ async function importPlaylist(ev: Event) {
             <div class="flex flex-wrap items-center gap-2">
               <label class="flex items-center gap-1.5 text-xs text-slate-500">
                 <Speaker class="size-3.5" />
-                <select v-model="targetDeviceId" class="select py-1.5 text-xs" :disabled="devices.length === 0">
-                  <option v-if="devices.length === 0" value="">（暂无音箱）</option>
+                <select v-model="targetDeviceId" class="select py-1.5 text-xs">
+                  <option :value="WEB_TARGET">🎧 本机（浏览器）</option>
                   <option v-for="d in devices" :key="d.id" :value="d.id">
                     {{ d.player.online ? '●' : '○' }} {{ d.name }}
                   </option>

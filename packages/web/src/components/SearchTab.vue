@@ -19,6 +19,7 @@ import type { DeviceWithPlayer, PlaylistSummary, TrackCandidate } from '@xiaoage
 import { api, formatMs, platformStyle, qualityBadge } from '../api';
 import { loadPref, savePref } from '../ui';
 import CoverArt from './ui/CoverArt.vue';
+import { appendTracksInBrowser, playTracksInBrowser, WEB_TARGET } from '../webPlayer';
 import PlatformBadge from './ui/PlatformBadge.vue';
 
 const props = defineProps<{
@@ -50,6 +51,7 @@ const history = ref<string[]>(loadPref<string[]>('search.history', []));
 watch(
   () => props.devices,
   (list) => {
+    if (targetDeviceId.value === WEB_TARGET) return;
     if (list.length > 0 && !list.some((d) => d.id === targetDeviceId.value)) {
       targetDeviceId.value = (list.find((d) => d.player.online) ?? list[0]).id;
     }
@@ -141,6 +143,7 @@ function clearQuery() {
 }
 
 function requireDevice(): boolean {
+  if (targetDeviceId.value === WEB_TARGET) return true;
   if (!targetDeviceId.value) {
     emit('notify', '请先在「设备与语音」中添加音箱', true);
     return false;
@@ -163,6 +166,16 @@ async function playTrack(track: TrackCandidate) {
   if (!requireDevice()) return;
   const key = trackKey(track);
   playingKey.value = key;
+  if (targetDeviceId.value === WEB_TARGET) {
+    try {
+      await playTracksInBrowser([track]);
+    } catch (e) {
+      emit('notify', (e as Error).message, true);
+    } finally {
+      if (playingKey.value === key) playingKey.value = null;
+    }
+    return;
+  }
   try {
     await api(`/api/devices/${targetDeviceId.value}/play`, {
       method: 'POST',
@@ -178,6 +191,12 @@ async function playTrack(track: TrackCandidate) {
 
 async function appendTrack(track: TrackCandidate) {
   if (!requireDevice()) return;
+  if (targetDeviceId.value === WEB_TARGET) {
+    void appendTracksInBrowser([track]);
+    flashDone(trackKey(track), 'queue');
+    emit('notify', `已加入本机播放队列：${track.title}`);
+    return;
+  }
   try {
     await api(`/api/devices/${targetDeviceId.value}/queue`, {
       method: 'POST',
@@ -242,8 +261,8 @@ async function addToPlaylist(track: TrackCandidate) {
       <div class="mt-3 flex flex-wrap items-center gap-2 text-xs">
         <label class="flex items-center gap-1.5 text-slate-500">
           <Speaker class="size-3.5" /> 播放到
-          <select v-model="targetDeviceId" class="select py-1 text-xs" :disabled="devices.length === 0">
-            <option v-if="devices.length === 0" value="">（暂无音箱）</option>
+          <select v-model="targetDeviceId" class="select py-1 text-xs">
+            <option :value="WEB_TARGET">🎧 本机（浏览器）</option>
             <option v-for="d in devices" :key="d.id" :value="d.id">
               {{ d.player.online ? '●' : '○' }} {{ d.name }}{{ d.player.online ? '' : '（离线）' }}
             </option>
