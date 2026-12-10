@@ -288,6 +288,22 @@ export interface ApplePodcastResult {
   genre: string | null;
 }
 
+/** Combined Apple + 小宇宙 search hit (same show from both directories merged into one). */
+export interface PodcastSearchResult {
+  key: string;
+  title: string;
+  author: string | null;
+  artworkUrl: string | null;
+  episodeCount: number | null;
+  genre: string | null;
+  sources: Array<'apple' | 'xiaoyuzhou'>;
+  appleId: string | null;
+  feedUrl: string | null;
+  xyzPid: string | null;
+  /** existing subscription id when already subscribed */
+  subscribedId: string | null;
+}
+
 export interface AuthStatus {
   authenticated: boolean;
   mustChangePassword: boolean;

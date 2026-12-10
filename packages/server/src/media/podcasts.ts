@@ -5,11 +5,11 @@
  */
 import crypto from 'node:crypto';
 import { XMLParser } from 'fast-xml-parser';
-import type { ApplePodcastResult, PodcastSubscription } from '@xiaoagent/shared';
+import type { ApplePodcastResult, PodcastSearchResult, PodcastSubscription } from '@xiaoagent/shared';
 import type { AppDatabase } from '../db/index.js';
 import { assertOutboundUrlAllowed } from '../net/ssrf.js';
 import { parseDurationText } from './episodes.js';
-import { xyzPidFromUrl, type XiaoyuzhouClient } from './xiaoyuzhou.js';
+import { xyzPidFromUrl, type XiaoyuzhouClient, type XyzPodcast } from './xiaoyuzhou.js';
 
 const UA = 'XiaoAgent/1.0 (+podcast; self-hosted speaker bridge)';
 const MAX_FEED_BYTES = 30 * 1024 * 1024;
@@ -161,6 +161,74 @@ export async function feedFromAppleEpisodes(appleId: string): Promise<ParsedFeed
   };
 }
 
+const showKey = (title: string) => title.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{S}\s]+/gu, '');
+
+/**
+ * Merge Apple and 小宇宙 hits: same show = 小宇宙 pid matches (Apple feed on xyzfm / dts-api audio),
+ * or same normalized title + author. Order: relevance from both lists, interleaved.
+ */
+export function mergePodcastSearch(
+  apple: ApplePodcastResult[],
+  xyz: XyzPodcast[],
+  isSubscribed: (hit: { feedUrls: string[]; xyzPid: string | null; title: string; appleIds: string[] }) => string | null
+): PodcastSearchResult[] {
+  const out: PodcastSearchResult[] = [];
+  const feedsOf = new Map<PodcastSearchResult, Set<string>>();
+  const appleIdsOf = new Map<PodcastSearchResult, Set<string>>();
+  const remember = (r: PodcastSearchResult, feed: string | null, appleId: string | null) => {
+    if (feed) (feedsOf.get(r) ?? feedsOf.set(r, new Set()).get(r)!).add(feed);
+    if (appleId) (appleIdsOf.get(r) ?? appleIdsOf.set(r, new Set()).get(r)!).add(appleId);
+  };
+  const byTitle = new Map<string, PodcastSearchResult>();
+  const push = (r: PodcastSearchResult) => {
+    out.push(r);
+    byTitle.set(`${showKey(r.title)}|${showKey(r.author ?? '')}`, r);
+    byTitle.set(showKey(r.title), r);
+  };
+  const xyzQueue = [...xyz];
+  const appleQueue = [...apple];
+  while (xyzQueue.length || appleQueue.length) {
+    const x = xyzQueue.shift();
+    if (x) {
+      const dup = byTitle.get(`${showKey(x.title)}|${showKey(x.author ?? '')}`) ?? out.find((o) => o.xyzPid === x.pid);
+      if (dup) {
+        dup.xyzPid ??= x.pid;
+        if (!dup.sources.includes('xiaoyuzhou')) dup.sources.push('xiaoyuzhou');
+        dup.episodeCount = Math.max(dup.episodeCount ?? 0, x.episodeCount ?? 0) || null;
+      } else {
+        push({ key: `x:${x.pid}`, title: x.title, author: x.author, artworkUrl: x.imageUrl, episodeCount: x.episodeCount, genre: null, sources: ['xiaoyuzhou'], appleId: null, feedUrl: null, xyzPid: x.pid, subscribedId: null });
+      }
+    }
+    const a = appleQueue.shift();
+    if (a) {
+      const pid = a.feedUrl ? xyzPidFromUrl(a.feedUrl) : null;
+      const dup =
+        (pid && out.find((o) => o.xyzPid === pid)) ||
+        byTitle.get(`${showKey(a.title)}|${showKey(a.author)}`) ||
+        // 小宇宙-hosted Apple listing with the same title: same show
+        (a.feedUrl && /xyzfm\.space/.test(a.feedUrl) ? byTitle.get(showKey(a.title)) : undefined);
+      if (dup) {
+        remember(dup, a.feedUrl, a.appleId);
+        dup.appleId ??= a.appleId;
+        // prefer a public (non-小宇宙) RSS as the fallback feed
+        if (!dup.feedUrl || (/xyzfm\.space/.test(dup.feedUrl) && a.feedUrl && !/xyzfm\.space/.test(a.feedUrl))) dup.feedUrl = a.feedUrl;
+        dup.genre ??= a.genre;
+        dup.artworkUrl ??= a.artworkUrl;
+        if (!dup.sources.includes('apple')) dup.sources.push('apple');
+        dup.episodeCount = Math.max(dup.episodeCount ?? 0, a.episodeCount ?? 0) || null;
+      } else {
+        const r: PodcastSearchResult = { key: `a:${a.appleId}`, title: a.title, author: a.author || null, artworkUrl: a.artworkUrl, episodeCount: a.episodeCount, genre: a.genre, sources: ['apple'], appleId: a.appleId, feedUrl: a.feedUrl, xyzPid: pid, subscribedId: null };
+        push(r);
+        remember(r, a.feedUrl, a.appleId);
+      }
+    }
+  }
+  for (const r of out) {
+    r.subscribedId = isSubscribed({ feedUrls: [...(feedsOf.get(r) ?? [])], xyzPid: r.xyzPid, title: r.title, appleIds: [...(appleIdsOf.get(r) ?? [])] });
+  }
+  return out;
+}
+
 const podcastId = (feedUrl: string) => 'pod_' + crypto.createHash('sha256').update(feedUrl).digest('base64url').slice(0, 16);
 const episodeId = (pid: string, guid: string) => 'pe_' + crypto.createHash('sha256').update(`${pid}\0${guid}`).digest('base64url').slice(0, 20);
 
@@ -201,6 +269,46 @@ export class PodcastService {
       description: podcast?.description ?? null,
       episodes: episodes.map((e) => ({ guid: e.eid, title: e.title, pubTs: e.pubTs, url: e.url, mime: null, durationSec: e.durationSec, size: null })),
     };
+  }
+
+  /** Search Apple (+ 小宇宙 when logged in) and merge the same show into one hit. */
+  async searchAll(q: string): Promise<{ results: PodcastSearchResult[]; xyzError: string | null; appleError: string | null }> {
+    const [apple, xyz] = await Promise.allSettled([
+      searchApplePodcasts(q),
+      this.xyz?.isLoggedIn() ? this.xyz.searchPodcasts(q) : Promise.resolve([] as XyzPodcast[]),
+    ]);
+    const subs = this.list().map((p) => ({
+      ...p,
+      pid: this.xyzPidFor(p.id, p.feedUrl),
+      appleId: (this.db.db.prepare('SELECT apple_id FROM podcasts WHERE id = ?').get(p.id) as { apple_id: string | null } | undefined)?.apple_id ?? null,
+    }));
+    const isSubscribed = (hit: { feedUrls: string[]; xyzPid: string | null; title: string; appleIds: string[] }) =>
+      subs.find(
+        (p) =>
+          hit.feedUrls.includes(p.feedUrl) ||
+          (hit.xyzPid !== null && p.pid === hit.xyzPid) ||
+          (p.appleId !== null && hit.appleIds.includes(p.appleId)) ||
+          showKey(p.title) === showKey(hit.title)
+      )?.id ?? null;
+    return {
+      results: mergePodcastSearch(apple.status === 'fulfilled' ? apple.value : [], xyz.status === 'fulfilled' ? xyz.value : [], isSubscribed),
+      appleError: apple.status === 'rejected' ? (apple.reason as Error).message : null,
+      xyzError: xyz.status === 'rejected' ? (xyz.reason as Error).message : null,
+    };
+  }
+
+  /** Subscribe to the best source of a merged hit: 小宇宙 full list > public RSS > Apple directory. */
+  async subscribeHit(hit: { xyzPid?: string | null; feedUrl?: string | null; appleId?: string | null; title?: string }): Promise<PodcastSubscription> {
+    if (hit.xyzPid && this.xyz?.isLoggedIn()) {
+      try {
+        return await this.subscribeXyz(hit.xyzPid);
+      } catch (e) {
+        this.log(`podcast: 小宇宙 subscribe failed (${(e as Error).message}); trying RSS/Apple`);
+        if (!hit.feedUrl && !hit.appleId) throw e;
+      }
+    }
+    if (!hit.feedUrl && !hit.appleId) throw new Error(hit.xyzPid ? '这档节目只在小宇宙上：请先登录小宇宙账号' : '这档节目没有可订阅的地址');
+    return this.subscribeLogged({ feedUrl: hit.feedUrl ?? undefined, appleId: hit.appleId ?? undefined, title: hit.title });
   }
 
   /** Subscribe to a 小宇宙 show by pid (needs the account). Reuses an existing subscription of the same show. */

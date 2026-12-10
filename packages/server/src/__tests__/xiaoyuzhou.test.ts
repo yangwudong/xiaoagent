@@ -58,10 +58,12 @@ function fakeXyz() {
     }
     if (headers['x-jike-access-token'] !== validAccess) return json(401, { message: 'unauthorized' });
     if (url.endsWith('/v1/episode/list')) {
-      const start = body.loadMoreKey ? Number(body.loadMoreKey) : 0;
-      const page = all.slice(start, start + (body.limit ?? 50));
+      // real API: 15 per page regardless of limit; cursor is an object {direction, pubDate, id}
+      const start = body.loadMoreKey ? Number(body.loadMoreKey.id) : 0;
+      const page = all.slice(start, start + 15);
       const next = start + page.length;
-      return json(200, { data: page, ...(next < all.length ? { loadMoreKey: String(next) } : {}) });
+      const key = { direction: 'NEXT', pubDate: page.at(-1)?.pubDate, id: String(next) };
+      return json(200, { data: page, total: all.length, ...(next < all.length ? { loadMoreKey: key, loadNextKey: key } : {}) });
     }
     if (url.endsWith('/v1/search/create')) return json(200, { data: [{ type: 'PODCAST', pid: PID, title: '知行小酒馆', author: '有知有行', episodeCount: 120 }] });
     if (url.endsWith('/v1/subscription/list')) return json(200, { data: [{ pid: PID, title: '知行小酒馆' }, { pid: 'a'.repeat(24), title: '另一档' }] });
@@ -79,7 +81,7 @@ describe('小宇宙 account (ADR-011)', () => {
   beforeAll(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xa-xyz-'));
     db = new AppDatabase(path.join(dir, 'db.sqlite'));
-    xyz = new XiaoyuzhouClient(db, dir, () => {}, fake.impl);
+    xyz = new XiaoyuzhouClient(db, dir, () => {}, fake.impl, 0);
   });
   afterAll(() => {
     db.close();
@@ -151,5 +153,28 @@ describe('小宇宙 account (ADR-011)', () => {
     const svc = new PodcastService(db, () => {});
     svc.setXiaoyuzhou(dead);
     await expect(svc.subscribe({ feedUrl: `https://www.xiaoyuzhoufm.com/podcast/${PID}` })).rejects.toThrow(/登录小宇宙/);
+  });
+});
+
+describe('merged podcast search (Apple + 小宇宙)', () => {
+  it('merges the same show, keeps unique ones from both, marks subscriptions', async () => {
+    const { mergePodcastSearch } = await import('../media/podcasts.js');
+    const apple = [
+      { appleId: '1559695855', title: '知行小酒馆', author: '有知有行', feedUrl: 'https://feed.xyzfm.space/j8yp8gxkmgqr', artworkUrl: 'https://a/1.jpg', episodeCount: 200, genre: '投资' },
+      { appleId: '1341481060', title: '忽左忽右', author: 'JustPod', feedUrl: 'http://www.ximalaya.com/album/12817863.xml', artworkUrl: null, episodeCount: 587, genre: '历史' },
+    ];
+    const xyz = [
+      { pid: PID, title: '知行小酒馆', author: '有知有行', imageUrl: 'https://x/1.jpg', description: null, episodeCount: 280, subscriptionCount: 1 },
+      { pid: 'b'.repeat(24), title: '只在小宇宙', author: '某人', imageUrl: null, description: null, episodeCount: 9, subscriptionCount: 1 },
+    ];
+    const merged = mergePodcastSearch(apple, xyz, (h) => (h.feedUrls.some((f) => f.includes('ximalaya')) ? 'pod_hz' : null));
+    // interleaved by relevance: 小宇宙 #1, Apple #1 (merged into it), 小宇宙 #2, Apple #2
+    expect(merged.map((r) => [r.title, r.sources.join('+'), r.episodeCount])).toEqual([
+      ['知行小酒馆', 'xiaoyuzhou+apple', 280],
+      ['只在小宇宙', 'xiaoyuzhou', 9],
+      ['忽左忽右', 'apple', 587],
+    ]);
+    expect(merged[0]).toMatchObject({ xyzPid: PID, appleId: '1559695855', feedUrl: 'https://feed.xyzfm.space/j8yp8gxkmgqr', artworkUrl: 'https://x/1.jpg' });
+    expect(merged.find((r) => r.title === '忽左忽右')!.subscribedId).toBe('pod_hz');
   });
 });

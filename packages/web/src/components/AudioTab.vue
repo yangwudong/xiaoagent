@@ -17,7 +17,7 @@ import {
   X,
 } from '@lucide/vue';
 import type {
-  ApplePodcastResult,
+  PodcastSearchResult,
   AudioAlbum,
   AudioCategory,
   AudioEpisode,
@@ -60,7 +60,8 @@ const epFilter = ref('');
 const podcasts = ref<PodcastSubscription[]>([]);
 const showAddPodcast = ref(false);
 const podQuery = ref('');
-const podResults = ref<ApplePodcastResult[]>([]);
+const podResults = ref<PodcastSearchResult[]>([]);
+const podSearchNote = ref<string | null>(null);
 const podSearching = ref(false);
 const rssUrl = ref('');
 const subscribing = ref<string | null>(null);
@@ -190,8 +191,18 @@ async function searchPodcasts() {
   if (!k) return;
   podSearching.value = true;
   try {
-    podResults.value = (await api<{ results: ApplePodcastResult[] }>(`/api/podcasts/search?q=${encodeURIComponent(k)}`)).results;
-    if (podResults.value.length === 0) emit('notify', 'Apple 播客里没有找到', true);
+    const r = await api<{ results: PodcastSearchResult[]; xyzError: string | null; appleError: string | null; xyzLoggedIn: boolean }>(
+      `/api/podcasts/search?q=${encodeURIComponent(k)}`
+    );
+    podResults.value = r.results;
+    podSearchNote.value = r.xyzError
+      ? `小宇宙搜索失败：${r.xyzError}（只显示 Apple 的结果）`
+      : r.appleError
+        ? `Apple 搜索失败：${r.appleError}（只显示小宇宙的结果）`
+        : r.xyzLoggedIn
+          ? null
+          : '只搜了 Apple 播客；登录下方小宇宙账号后会一起搜小宇宙';
+    if (r.results.length === 0) emit('notify', '没有找到这档节目', true);
   } catch (e) {
     emit('notify', (e as Error).message, true);
   } finally {
@@ -218,7 +229,29 @@ async function subscribe(body: { feedUrl?: string; appleId?: string; title?: str
   }
 }
 
-const subscribedFeeds = computed(() => new Set(podcasts.value.map((p) => p.feedUrl)));
+async function subscribeSearchHit(r: PodcastSearchResult) {
+  subscribing.value = r.key;
+  subscribeError.value = null;
+  try {
+    const res = await api<{ podcast: PodcastSubscription }>('/api/podcasts/subscribe-hit', {
+      method: 'POST',
+      body: JSON.stringify({ xyzPid: r.xyzPid, feedUrl: r.feedUrl, appleId: r.appleId, title: r.title }),
+    });
+    r.subscribedId = res.podcast.id;
+    emit('notify', `已订阅：${res.podcast.title}（${res.podcast.episodeCount} 期）`);
+    await load();
+  } catch (e) {
+    subscribeError.value = (e as Error).message;
+    emit('notify', (e as Error).message, true);
+  } finally {
+    subscribing.value = null;
+  }
+}
+
+const SOURCE_BADGE: Record<string, { label: string; cls: string }> = {
+  apple: { label: 'Apple', cls: 'border-slate-500/40 bg-slate-500/10 text-slate-300' },
+  xiaoyuzhou: { label: '小宇宙', cls: 'border-orange-400/40 bg-orange-500/10 text-orange-300' },
+};
 
 async function refreshPodcast(id: string) {
   subscribing.value = `refresh:${id}`;
@@ -261,8 +294,7 @@ const xyzAccount = ref<XyzAccount | null>(null);
 const xyzBusy = ref<string | null>(null);
 const xyzError = ref<string | null>(null);
 const xyzResults = ref<XyzPodcast[]>([]);
-const xyzMode = ref<'search' | 'mine'>('search');
-const xyzQuery = ref('');
+const xyzMode = ref<'search' | 'mine'>('mine');
 const qr = ref<{ sessionId: string; svg: string; status: string; expiresAt: number } | null>(null);
 let qrTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -348,13 +380,6 @@ async function xyzLogout() {
   xyzResults.value = [];
 }
 
-async function xyzSearch() {
-  if (!xyzQuery.value.trim()) return;
-  xyzMode.value = 'search';
-  const r = await xyzCall('search', () => api<{ results: XyzPodcast[] }>(`/api/xiaoyuzhou/search?q=${encodeURIComponent(xyzQuery.value.trim())}`));
-  if (r) xyzResults.value = r.results;
-}
-
 async function xyzLoadMine() {
   xyzMode.value = 'mine';
   const r = await xyzCall('mine', () => api<{ results: XyzPodcast[] }>('/api/xiaoyuzhou/subscriptions'));
@@ -429,31 +454,38 @@ const isCurrentEpisode = (e: AudioEpisode) => openAlbum.value?.progress?.episode
       <!-- Add podcast -->
       <div v-if="showAddPodcast" class="space-y-3 rounded-xl border border-purple-500/20 bg-purple-500/[0.04] p-3">
         <form class="flex gap-2" @submit.prevent="searchPodcasts">
-          <input v-model="podQuery" class="input" placeholder="在 Apple 播客里搜索节目名，如：忽左忽右、随机波动" />
+          <input v-model="podQuery" class="input" placeholder="搜索节目名（Apple 播客 + 小宇宙），如：忽左忽右、随机波动" />
           <button class="btn btn-primary shrink-0" :disabled="podSearching || !podQuery.trim()">
             <LoaderCircle v-if="podSearching" class="animate-spin" /><Search v-else /> 搜索
           </button>
         </form>
-        <div v-if="podResults.length" class="max-h-80 divide-y divide-white/[0.04] overflow-y-auto rounded-lg border border-white/[0.05]">
-          <div v-for="r in podResults" :key="r.appleId" class="flex items-center gap-3 px-3 py-2">
+        <p v-if="podSearchNote" class="text-[11px] text-amber-300/80">{{ podSearchNote }}</p>
+        <div v-if="podResults.length" class="max-h-96 divide-y divide-white/[0.04] overflow-y-auto rounded-lg border border-white/[0.05]">
+          <div v-for="r in podResults" :key="r.key" class="flex items-center gap-3 px-3 py-2">
             <CoverArt :src="r.artworkUrl ?? undefined" size="size-10" />
             <div class="min-w-0 flex-1 text-xs">
-              <div class="truncate font-medium text-slate-100">{{ r.title }}</div>
+              <div class="flex items-center gap-1.5">
+                <span class="truncate font-medium text-slate-100">{{ r.title }}</span>
+                <span
+                  v-for="src in r.sources"
+                  :key="src"
+                  class="shrink-0 rounded-full border px-1.5 py-px text-[10px]"
+                  :class="SOURCE_BADGE[src].cls"
+                >{{ SOURCE_BADGE[src].label }}</span>
+              </div>
               <div class="truncate text-slate-500">
-                {{ r.author }}{{ r.episodeCount ? ` · ${r.episodeCount} 期` : '' }}{{ r.genre ? ` · ${r.genre}` : '' }}
-                <span v-if="r.feedUrl && /xyzfm\.space/.test(r.feedUrl)" class="text-amber-300/80"> · 小宇宙托管（自动改用其他 RSS 或 Apple 目录）</span>
+                {{ r.author || '—' }}{{ r.episodeCount ? ` · ${r.episodeCount} 期` : '' }}{{ r.genre ? ` · ${r.genre}` : '' }}
               </div>
             </div>
-            <span v-if="r.feedUrl && subscribedFeeds.has(r.feedUrl)" class="chip chip-ok text-[11px]"><CircleCheck /> 已订阅</span>
+            <span v-if="r.subscribedId" class="chip chip-ok text-[11px]"><CircleCheck /> 已订阅</span>
             <button
               v-else
               class="btn btn-secondary btn-sm shrink-0"
-              :disabled="!r.feedUrl || subscribing !== null"
-              :title="r.feedUrl ? r.feedUrl : '该节目没有公开 RSS'"
-              @click="subscribe({ feedUrl: r.feedUrl!, title: r.title, appleId: r.appleId }, r.appleId)"
+              :disabled="subscribing !== null || (!r.feedUrl && !r.appleId && !(r.xyzPid && xyzAccount?.loggedIn))"
+              :title="r.xyzPid && xyzAccount?.loggedIn ? '通过小宇宙获取完整单集' : r.feedUrl ?? ''"
+              @click="subscribeSearchHit(r)"
             >
-              <LoaderCircle v-if="subscribing === r.appleId" class="animate-spin" /><Plus v-else />
-              {{ r.feedUrl ? '订阅' : '无 RSS' }}
+              <LoaderCircle v-if="subscribing === r.key" class="animate-spin" /><Plus v-else /> 订阅
             </button>
           </div>
         </div>
@@ -498,13 +530,8 @@ const isCurrentEpisode = (e: AudioEpisode) => openAlbum.value?.progress?.episode
           </div>
 
           <template v-else>
-            <div class="flex flex-wrap gap-2">
-              <form class="flex min-w-0 flex-1 gap-2" @submit.prevent="xyzSearch">
-                <input v-model="xyzQuery" class="input" placeholder="在小宇宙里搜索节目" />
-                <button class="btn btn-secondary btn-sm shrink-0" :disabled="!xyzQuery.trim() || xyzBusy !== null">
-                  <LoaderCircle v-if="xyzBusy === 'search'" class="animate-spin" /><Search v-else /> 搜索
-                </button>
-              </form>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-[11px] text-slate-500">上方搜索会同时搜小宇宙</span>
               <button class="btn btn-secondary btn-sm" :disabled="xyzBusy !== null" @click="xyzLoadMine">
                 <LoaderCircle v-if="xyzBusy === 'mine'" class="animate-spin" /> 我的小宇宙订阅
               </button>

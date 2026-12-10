@@ -153,7 +153,16 @@ const listOf = (body: any): any[] => {
   if (Array.isArray(d)) return d;
   return d?.data ?? d?.list ?? d?.items ?? [];
 };
-const cursorOf = (body: any): string | null => str(body?.loadMoreKey) ?? str(body?.data?.loadMoreKey) ?? str(body?.loadNextKey) ?? str(body?.data?.loadNextKey);
+/** Pagination cursor: a string on some endpoints, an object ({direction, pubDate, id}) on episode/list. */
+type Cursor = string | Record<string, unknown>;
+const cursorOf = (body: any): Cursor | null => {
+  for (const v of [body?.loadMoreKey, body?.data?.loadMoreKey, body?.loadNextKey, body?.data?.loadNextKey]) {
+    if (typeof v === 'string' && v.trim()) return v;
+    if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) return v as Record<string, unknown>;
+  }
+  return null;
+};
+const cursorKey = (c: Cursor) => (typeof c === 'string' ? c : JSON.stringify(c));
 
 export class XiaoyuzhouClient {
   private refreshing: Promise<void> | null = null;
@@ -162,7 +171,8 @@ export class XiaoyuzhouClient {
     private readonly db: AppDatabase,
     private readonly dataDir: string,
     private readonly log: (m: string) => void = () => {},
-    private readonly fetchImpl: typeof fetch = (...a) => fetch(...a)
+    private readonly fetchImpl: typeof fetch = (...a) => fetch(...a),
+    private readonly pageDelayMs = PAGE_DELAY_MS
   ) {}
 
   // ---- account ----
@@ -434,7 +444,7 @@ export class XiaoyuzhouClient {
   async listEpisodes(pid: string, max = 3000): Promise<{ podcast: XyzPodcast | null; episodes: XyzEpisode[] }> {
     const out = new Map<string, XyzEpisode>();
     let podcast: XyzPodcast | null = null;
-    let cursor: string | null = null;
+    let cursor: Cursor | null = null;
     const seen = new Set<string>();
     for (let page = 0; page < MAX_PAGES && out.size < max; page++) {
       const body: Record<string, unknown> = { pid, order: 'desc', limit: 50 };
@@ -447,9 +457,9 @@ export class XiaoyuzhouClient {
         if (ep) out.set(ep.eid, ep);
       }
       cursor = cursorOf(json);
-      if (!items.length || !cursor || seen.has(cursor)) break;
-      seen.add(cursor);
-      await new Promise((r) => setTimeout(r, PAGE_DELAY_MS));
+      if (!items.length || !cursor || seen.has(cursorKey(cursor))) break;
+      seen.add(cursorKey(cursor));
+      await new Promise((r) => setTimeout(r, this.pageDelayMs));
     }
     return { podcast, episodes: [...out.values()].sort((a, b) => (b.pubTs ?? 0) - (a.pubTs ?? 0)) };
   }
@@ -457,7 +467,7 @@ export class XiaoyuzhouClient {
   /** The account's own subscriptions (paginated). */
   async listSubscriptions(): Promise<XyzPodcast[]> {
     const out = new Map<string, XyzPodcast>();
-    let cursor: string | null = null;
+    let cursor: Cursor | null = null;
     const seen = new Set<string>();
     for (let page = 0; page < MAX_PAGES; page++) {
       const body: Record<string, unknown> = { limit: '20', sortOrder: 'desc', sortBy: 'subscribedAt' };
@@ -469,9 +479,9 @@ export class XiaoyuzhouClient {
         if (p) out.set(p.pid, p);
       }
       cursor = cursorOf(json);
-      if (!items.length || !cursor || seen.has(cursor)) break;
-      seen.add(cursor);
-      await new Promise((r) => setTimeout(r, PAGE_DELAY_MS));
+      if (!items.length || !cursor || seen.has(cursorKey(cursor))) break;
+      seen.add(cursorKey(cursor));
+      await new Promise((r) => setTimeout(r, this.pageDelayMs));
     }
     return [...out.values()];
   }

@@ -34,7 +34,7 @@ import { SpectrumAnalyzer } from './stream/spectrum.js';
 import { MediaLibrary } from './media/library.js';
 import { LocalMusicIndex } from './media/local-music.js';
 import { AudioLibrary } from './media/audio-library.js';
-import { PodcastService, searchApplePodcasts } from './media/podcasts.js';
+import { PodcastService } from './media/podcasts.js';
 import QRCode from 'qrcode';
 import { XiaoyuzhouClient, XyzError } from './media/xiaoyuzhou.js';
 import type { DirectMedia } from './player/session.js';
@@ -1150,13 +1150,25 @@ export async function buildApp(
     return { sleepAt: at };
   });
 
-  app.get<{ Querystring: { q?: string; country?: string } }>('/api/podcasts/search', async (req, reply) => {
-    try {
-      return { results: await searchApplePodcasts(req.query.q ?? '', req.query.country === 'us' ? 'us' : 'cn') };
-    } catch (e) {
-      return reply.code(502).send({ error: `Apple 播客搜索失败：${(e as Error).message}` });
+  app.get<{ Querystring: { q?: string } }>('/api/podcasts/search', async (req, reply) => {
+    const r = await podcasts.searchAll(req.query.q ?? '');
+    if (!r.results.length && r.appleError && (r.xyzError || !xyz.isLoggedIn())) {
+      return reply.code(502).send({ error: `播客搜索失败：${r.appleError}` });
     }
+    return { ...r, xyzLoggedIn: xyz.isLoggedIn() };
   });
+
+  app.post<{ Body: { xyzPid?: string | null; feedUrl?: string | null; appleId?: string | null; title?: string } }>(
+    '/api/podcasts/subscribe-hit',
+    async (req, reply) => {
+      if (!requireJson(req)) return reply.code(415).send({ error: '需要 JSON 请求' });
+      try {
+        return { podcast: await podcasts.subscribeHit(req.body ?? {}) };
+      } catch (e) {
+        return reply.code(400).send({ error: (e as Error).message });
+      }
+    }
+  );
 
   app.get('/api/podcasts', async () => ({ podcasts: podcasts.list() }));
 
