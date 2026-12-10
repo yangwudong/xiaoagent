@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   BookHeadphones,
   ChevronLeft,
@@ -258,16 +258,14 @@ interface XyzPodcast {
   subscribed?: boolean;
 }
 const xyzAccount = ref<XyzAccount | null>(null);
-const xyzPhone = ref('');
-const xyzCode = ref('');
 const xyzPassword = ref('');
-const xyzCodeSent = ref(0);
 const xyzBusy = ref<string | null>(null);
 const xyzError = ref<string | null>(null);
 const xyzResults = ref<XyzPodcast[]>([]);
 const xyzMode = ref<'search' | 'mine'>('search');
 const xyzQuery = ref('');
-let codeTimer: ReturnType<typeof setInterval> | null = null;
+const qr = ref<{ sessionId: string; svg: string; status: string; expiresAt: number } | null>(null);
+let qrTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function loadXyz() {
   try {
@@ -277,6 +275,7 @@ async function loadXyz() {
   }
 }
 onMounted(() => void loadXyz());
+onBeforeUnmount(() => stopQr());
 
 async function xyzCall<T>(key: string, fn: () => Promise<T>): Promise<T | null> {
   xyzBusy.value = key;
@@ -292,34 +291,60 @@ async function xyzCall<T>(key: string, fn: () => Promise<T>): Promise<T | null> 
   }
 }
 
-async function xyzSendCode() {
-  const ok = await xyzCall('code', () =>
-    api('/api/xiaoyuzhou/send-code', { method: 'POST', body: JSON.stringify({ phone: xyzPhone.value, password: xyzPassword.value }) })
-  );
-  if (ok === null) return;
-  xyzCodeSent.value = 60;
-  if (codeTimer) clearInterval(codeTimer);
-  codeTimer = setInterval(() => {
-    xyzCodeSent.value -= 1;
-    if (xyzCodeSent.value <= 0 && codeTimer) clearInterval(codeTimer);
-  }, 1000);
-  emit('notify', '验证码已发送');
+function stopQr() {
+  if (qrTimer) clearTimeout(qrTimer);
+  qrTimer = null;
 }
 
-async function xyzLogin() {
-  const r = await xyzCall('login', () =>
-    api<{ account: XyzAccount }>('/api/xiaoyuzhou/login', {
+async function startQr() {
+  stopQr();
+  const r = await xyzCall('qr', () =>
+    api<{ sessionId: string; qrSvg: string; expiresAt: number }>('/api/xiaoyuzhou/qr/start', {
       method: 'POST',
-      body: JSON.stringify({ phone: xyzPhone.value, code: xyzCode.value, password: xyzPassword.value }),
+      body: JSON.stringify({ password: xyzPassword.value }),
     })
   );
   if (!r) return;
-  xyzAccount.value = r.account;
-  xyzCode.value = '';
   xyzPassword.value = '';
-  emit('notify', `已登录小宇宙${r.account.nickname ? `：${r.account.nickname}` : ''}`);
-  void xyzLoadMine();
+  qr.value = { sessionId: r.sessionId, svg: r.qrSvg, status: 'WAITTING', expiresAt: r.expiresAt };
+  pollQr();
 }
+
+function pollQr() {
+  qrTimer = setTimeout(async () => {
+    const cur = qr.value;
+    if (!cur) return;
+    try {
+      const r = await api<{ status: string; account?: XyzAccount; apiOk?: boolean; apiError?: string | null }>('/api/xiaoyuzhou/qr/poll', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId: cur.sessionId }),
+      });
+      if (qr.value?.sessionId !== cur.sessionId) return;
+      qr.value = { ...cur, status: r.status };
+      if (r.status === 'CONFIRMED' && r.account) {
+        xyzAccount.value = r.account;
+        qr.value = null;
+        if (r.apiOk === false) xyzError.value = `已登录，但小宇宙接口暂不可用：${r.apiError ?? ''}`;
+        else {
+          emit('notify', `已登录小宇宙${r.account.nickname ? `：${r.account.nickname}` : ''}`);
+          void xyzLoadMine();
+        }
+        return;
+      }
+      if (r.status === 'EXPIRED') return;
+      pollQr();
+    } catch (e) {
+      xyzError.value = (e as Error).message;
+      qr.value = null;
+    }
+  }, 1000);
+}
+
+const QR_STATUS: Record<string, string> = {
+  WAITTING: '用小宇宙 App 扫一扫（我的 → 右上角扫码）',
+  SCANNED: '已扫码，请在手机上点「确认登录」',
+  EXPIRED: '二维码已过期',
+};
 
 async function xyzLogout() {
   const ok = await confirmDialog({ title: '退出小宇宙账号？', message: '已订阅的节目不受影响；之后小宇宙节目改回用 Apple 目录更新。', confirmText: '退出' });
@@ -448,25 +473,37 @@ const isCurrentEpisode = (e: AudioEpisode) => openAlbum.value?.progress?.episode
           <div class="flex items-center justify-between gap-2">
             <div class="text-xs text-slate-200">
               小宇宙账号
-              <span v-if="xyzAccount?.loggedIn" class="ml-1 text-emerald-300">已登录 {{ xyzAccount.nickname || '' }} {{ xyzAccount.phone }}</span>
+              <span v-if="xyzAccount?.loggedIn" class="ml-1 text-emerald-300">已登录 {{ xyzAccount.nickname || '' }} {{ xyzAccount.phone || '' }}</span>
               <span v-else-if="xyzAccount?.expired" class="ml-1 text-amber-300">登录已过期，请重新登录</span>
               <span v-else class="ml-1 text-slate-500">未登录 · 登录后可完整获取小宇宙节目、导入你的订阅</span>
             </div>
             <button v-if="xyzAccount?.loggedIn" class="btn btn-ghost btn-sm" @click="xyzLogout">退出</button>
           </div>
 
-          <form v-if="!xyzAccount?.loggedIn" class="grid gap-2 sm:grid-cols-[1fr_auto_1fr_1fr_auto]" autocomplete="off" @submit.prevent="xyzLogin">
-            <input v-model="xyzPhone" class="input" inputmode="tel" placeholder="手机号" />
-            <button type="button" class="btn btn-secondary btn-sm" :disabled="!xyzPhone || !xyzPassword || xyzCodeSent > 0 || xyzBusy !== null" @click="xyzSendCode">
-              <LoaderCircle v-if="xyzBusy === 'code'" class="animate-spin" />
-              {{ xyzCodeSent > 0 ? `${xyzCodeSent}s` : '发送验证码' }}
-            </button>
-            <input v-model="xyzCode" class="input" inputmode="numeric" placeholder="短信验证码" maxlength="8" />
-            <input v-model="xyzPassword" type="password" class="input" autocomplete="current-password" placeholder="管理员密码" />
-            <button class="btn btn-primary btn-sm" :disabled="!xyzPhone || !xyzCode || !xyzPassword || xyzBusy !== null">
-              <LoaderCircle v-if="xyzBusy === 'login'" class="animate-spin" /> 登录
-            </button>
-          </form>
+          <div v-if="!xyzAccount?.loggedIn" class="space-y-2">
+            <form v-if="!qr" class="flex gap-2" autocomplete="off" @submit.prevent="startQr">
+              <input v-model="xyzPassword" type="password" class="input" autocomplete="current-password" placeholder="管理员密码" />
+              <button class="btn btn-primary btn-sm shrink-0" :disabled="!xyzPassword || xyzBusy !== null">
+                <LoaderCircle v-if="xyzBusy === 'qr'" class="animate-spin" /> 扫码登录
+              </button>
+            </form>
+            <div v-else class="flex items-center gap-4">
+              <div class="relative rounded-lg bg-white p-2" :class="qr.status === 'EXPIRED' ? 'opacity-30' : ''">
+                <!-- eslint-disable-next-line vue/no-v-html -- SVG generated server-side from the 小宇宙 QR URL -->
+                <div class="size-40 [&>svg]:size-full" v-html="qr.svg" />
+                <div v-if="qr.status === 'SCANNED'" class="absolute inset-0 flex items-center justify-center rounded-lg bg-white/85 text-xs font-medium text-slate-800">
+                  <CircleCheck class="mr-1 size-4 text-emerald-600" /> 已扫码
+                </div>
+              </div>
+              <div class="space-y-2 text-xs">
+                <p class="text-slate-200">{{ QR_STATUS[qr.status] ?? qr.status }}</p>
+                <div class="flex gap-2">
+                  <button v-if="qr.status === 'EXPIRED'" class="btn btn-secondary btn-sm" @click="qr = null">重新获取</button>
+                  <button class="btn btn-ghost btn-sm" @click="stopQr(); qr = null">取消</button>
+                </div>
+              </div>
+            </div>
+          </div>
 
           <template v-else>
             <div class="flex flex-wrap gap-2">
@@ -500,7 +537,7 @@ const isCurrentEpisode = (e: AudioEpisode) => openAlbum.value?.progress?.episode
           </template>
           <p v-if="xyzError" class="rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-300">{{ xyzError }}</p>
           <p class="text-[11px] leading-relaxed text-slate-500">
-            使用小宇宙 App 的非公开接口（参考 xiaoyuzhou-desktop），接口可能随 App 升级失效，账号存在被限制的风险。登录凭证加密保存在服务器，手机号只保留打码形式。
+            使用小宇宙 App 的非公开接口（参考 xiaoyuzhou-desktop），接口可能随 App 升级失效，账号存在被限制的风险。扫码登录不经过短信；登录凭证加密保存在服务器。
           </p>
         </div>
 

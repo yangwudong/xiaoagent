@@ -1,13 +1,19 @@
 /**
- * Optional 小宇宙 account (ADR-011): the private app API used by xiaoyuzhou-desktop (MIT).
- * Off until the user logs in with phone + SMS code; tokens sealed with data/secret.key.
+ * Optional 小宇宙 account (ADR-011). Content calls use the app API (as in xiaoyuzhou-desktop, MIT);
+ * login uses 小宇宙's own web QR flow (accounts.xiaoyuzhoufm.com): the user scans with the app.
+ * SMS login was dropped: it now requires an Aliyun slider captcha that only a browser can solve.
+ * Off until the user logs in; tokens sealed with data/secret.key.
  */
 import crypto from 'node:crypto';
 import type { AppDatabase } from '../db/index.js';
 import { seal, unseal } from '../secrets.js';
 
 const API = 'https://api.xiaoyuzhoufm.com';
-const AUTH = 'https://podcaster-api.xiaoyuzhoufm.com';
+const WEB_API = 'https://web-api.xiaoyuzhoufm.com';
+const ACCOUNTS = 'https://accounts.xiaoyuzhoufm.com';
+const WEB_CLIENT_ID = 'xyz-web';
+const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
+const QR_TTL_MS = 3 * 60_000;
 const SETTING_KEY = 'xyz_account';
 const PAGE_DELAY_MS = 300;
 const MAX_PAGES = 60;
@@ -29,7 +35,8 @@ const APP_HEADERS: Record<string, string> = {
 };
 
 interface StoredAccount {
-  phoneMasked: string;
+  /** kept for older records; QR login stores null */
+  phoneMasked: string | null;
   nickname: string | null;
   accessEnc: string;
   refreshEnc: string;
@@ -37,6 +44,16 @@ interface StoredAccount {
   loggedInAt: number;
   /** set when refresh failed: the user must log in again */
   expired: boolean;
+}
+
+export type XyzQrStatus = 'WAITTING' | 'SCANNED' | 'CONFIRMED' | 'USED' | 'EXPIRED';
+
+interface QrSession {
+  id: string;
+  qrId: string;
+  url: string;
+  cookies: Map<string, string>;
+  createdAt: number;
 }
 
 export interface XyzAccountView {
@@ -74,7 +91,16 @@ export class XyzError extends Error {
   }
 }
 
-const maskPhone = (p: string) => (p.length >= 7 ? `${p.slice(0, 3)}****${p.slice(-4)}` : '****');
+/** Merge Set-Cookie headers into a jar (name → value). */
+function absorbCookies(jar: Map<string, string>, res: Response): void {
+  const list = typeof (res.headers as any).getSetCookie === 'function' ? (res.headers as any).getSetCookie() as string[] : [];
+  for (const c of list) {
+    const m = /^\s*([^=;\s]+)=([^;]*)/.exec(c);
+    if (m) jar.set(m[1], decodeURIComponent(m[2]));
+  }
+}
+const cookieHeader = (jar: Map<string, string>) => [...jar].map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('; ');
+
 const AAD = (f: string) => `xiaoagent:xyz:${f}`;
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
@@ -217,42 +243,126 @@ export class XiaoyuzhouClient {
     return { res, json };
   }
 
-  static normalizePhone(raw: string): string {
-    const p = raw.replace(/[\s-]/g, '').replace(/^\+?86/, '');
-    if (!/^1\d{10}$/.test(p)) throw new XyzError('请输入 11 位中国大陆手机号');
-    return p;
+  // ---- QR login (web flow of accounts.xiaoyuzhoufm.com) ----
+
+  private qrSessions = new Map<string, QrSession>();
+  private webAppId: { value: string; at: number } | null = null;
+
+  /**
+   * The web login page sends an app id header with qrcode/create. Read it from 小宇宙's own public
+   * login bundle (cached 6 h) instead of hard-coding it, so a rotation is picked up automatically.
+   */
+  private async loginAppId(): Promise<string> {
+    if (this.webAppId && Date.now() - this.webAppId.at < 6 * 3600_000) return this.webAppId.value;
+    const get = async (url: string) => {
+      const r = await this.fetchImpl(url, { headers: { 'User-Agent': BROWSER_UA }, signal: AbortSignal.timeout(15_000) });
+      if (!r.ok) throw new XyzError(`读取小宇宙登录页失败（HTTP ${r.status}）`);
+      return r.text();
+    };
+    const html = await get(`${ACCOUNTS}/login`);
+    const js = /src="(\/assets\/index-[^"]+\.js)"/.exec(html)?.[1];
+    if (!js) throw new XyzError('小宇宙登录页结构变了（找不到脚本）');
+    const bundle = await get(`${ACCOUNTS}${js}`);
+    const varName = /"x-midway-app-id":([A-Za-z_$][\w$]*)/.exec(bundle)?.[1];
+    const value = varName ? new RegExp(`[,;\\s]${varName.replace(/\$/g, '\\$')}="([^"]{6,})"`).exec(bundle)?.[1] : undefined;
+    if (!value) throw new XyzError('小宇宙登录页结构变了（找不到应用标识）');
+    this.webAppId = { value, at: Date.now() };
+    return value;
   }
 
-  async sendCode(phone: string): Promise<void> {
-    const mobilePhoneNumber = XiaoyuzhouClient.normalizePhone(phone);
-    const { res, json } = await this.post(`${AUTH}/v1/auth/send-code`, { areaCode: '+86', mobilePhoneNumber }, { ...APP_HEADERS, Origin: 'https://podcaster.xiaoyuzhoufm.com' });
-    if (!res.ok) throw new XyzError(json?.message || json?.msg || `验证码发送失败（HTTP ${res.status}）`, res.status);
+  private webHeaders(jar: Map<string, string>, extra: Record<string, string> = {}): Record<string, string> {
+    return {
+      Accept: 'application/json, text/plain, */*',
+      'Content-Type': 'application/json',
+      'User-Agent': BROWSER_UA,
+      Origin: ACCOUNTS,
+      Referer: `${ACCOUNTS}/`,
+      ...(jar.size ? { Cookie: cookieHeader(jar) } : {}),
+      ...extra,
+    };
   }
 
-  async login(phone: string, code: string): Promise<XyzAccountView> {
-    const mobilePhoneNumber = XiaoyuzhouClient.normalizePhone(phone);
-    if (!/^\d{4,8}$/.test(code.trim())) throw new XyzError('验证码格式不正确');
-    const { res, json } = await this.post(
-      `${AUTH}/v1/auth/login-with-sms`,
-      { areaCode: '+86', mobilePhoneNumber, verifyCode: code.trim() },
-      { ...APP_HEADERS, Origin: 'https://podcaster.xiaoyuzhoufm.com' }
-    );
-    if (!res.ok) throw new XyzError(json?.message || json?.msg || `登录失败（HTTP ${res.status}）`, res.status);
-    const access = tokenFrom(json, res, 'access');
-    const refresh = tokenFrom(json, res, 'refresh');
-    if (!access || !refresh) throw new XyzError('登录成功但没有收到访问凭证（小宇宙接口可能已变化）');
-    const user = json?.data?.user ?? json?.data?.data ?? json?.user ?? null;
+  private purgeQr() {
+    for (const [k, v] of this.qrSessions) if (Date.now() - v.createdAt > QR_TTL_MS) this.qrSessions.delete(k);
+  }
+
+  /** Starts a QR login; returns our session id and the URL the 小宇宙 app should scan. */
+  async startQrLogin(): Promise<{ sessionId: string; url: string; expiresAt: number }> {
+    this.purgeQr();
+    const appId = await this.loginAppId();
+    const jar = new Map<string, string>();
+    const { res, json } = await this.post(`${WEB_API}/v1/auth/qrcode/create`, { clientId: WEB_CLIENT_ID }, this.webHeaders(jar, { 'x-midway-app-id': appId }));
+    absorbCookies(jar, res);
+    const data = json?.data && typeof json.data === 'object' && !Array.isArray(json.data) ? json.data : json;
+    const qrId = str(data?.id);
+    const url = str(data?.url);
+    if (!res.ok || !qrId || !url) {
+      this.log(`xiaoyuzhou: qrcode/create HTTP ${res.status} keys=${Object.keys(data ?? {}).join(',')}`);
+      throw new XyzError(json?.message || json?.msg || `生成登录二维码失败（HTTP ${res.status}）`, res.status);
+    }
+    const sessionId = crypto.randomBytes(12).toString('base64url');
+    this.qrSessions.set(sessionId, { id: sessionId, qrId, url, cookies: jar, createdAt: Date.now() });
+    return { sessionId, url, expiresAt: Date.now() + QR_TTL_MS };
+  }
+
+  /** One poll of the QR status; on CONFIRMED the tokens are captured and sealed. */
+  async pollQrLogin(sessionId: string): Promise<{ status: XyzQrStatus; account?: XyzAccountView }> {
+    const s = this.qrSessions.get(sessionId);
+    if (!s || Date.now() - s.createdAt > QR_TTL_MS) {
+      this.qrSessions.delete(sessionId);
+      return { status: 'EXPIRED' };
+    }
+    const { res, json } = await this.post(`${WEB_API}/v1/auth/qrcode/login`, { id: s.qrId }, this.webHeaders(s.cookies));
+    absorbCookies(s.cookies, res);
+    if (res.status === 401 && json?.code === 21) {
+      this.qrSessions.delete(sessionId);
+      return { status: 'EXPIRED' };
+    }
+    if (!res.ok) throw new XyzError(json?.message || json?.msg || `查询扫码状态失败（HTTP ${res.status}）`, res.status);
+    const data = json?.data && typeof json.data === 'object' && !Array.isArray(json.data) ? json.data : json;
+    const status = (str(data?.status) ?? 'WAITTING').toUpperCase() as XyzQrStatus;
+    if (status !== 'CONFIRMED' && status !== 'USED') return { status };
+
+    const access = tokenFrom(json, res, 'access') ?? str(data?.accessToken) ?? s.cookies.get('x-jike-access-token') ?? null;
+    const refresh = tokenFrom(json, res, 'refresh') ?? str(data?.refreshToken) ?? s.cookies.get('x-jike-refresh-token') ?? null;
+    this.qrSessions.delete(sessionId);
+    if (!access || !refresh) {
+      this.log(`xiaoyuzhou: QR confirmed but no tokens (cookies=${[...s.cookies.keys()].join(',')}; body keys=${Object.keys(data ?? {}).join(',')})`);
+      throw new XyzError('扫码已确认，但没有拿到登录凭证（小宇宙接口可能已变化）');
+    }
+    const nickname = await this.fetchNickname(access, refresh).catch(() => null);
     this.write({
-      phoneMasked: maskPhone(mobilePhoneNumber),
-      nickname: str(user?.nickname),
+      phoneMasked: null,
+      nickname,
       accessEnc: seal(this.dataDir, access, AAD('access')),
       refreshEnc: seal(this.dataDir, refresh, AAD('refresh')),
       deviceId: crypto.randomUUID().toUpperCase(),
       loggedInAt: Date.now(),
       expired: false,
     });
-    this.log(`xiaoyuzhou: logged in as ${maskPhone(mobilePhoneNumber)}`);
-    return this.view();
+    this.log(`xiaoyuzhou: logged in by QR${nickname ? ` as ${nickname}` : ''}`);
+    return { status: 'CONFIRMED', account: this.view() };
+  }
+
+  private async fetchNickname(access: string, refresh: string): Promise<string | null> {
+    const jar = new Map([
+      ['x-jike-access-token', access],
+      ['x-jike-refresh-token', refresh],
+    ]);
+    const r = await this.fetchImpl(`${WEB_API}/web/user/get-me`, { headers: this.webHeaders(jar), signal: AbortSignal.timeout(10_000) });
+    if (!r.ok) return null;
+    const j = (await r.json()) as any;
+    return str(j?.data?.nickname) ?? str(j?.nickname);
+  }
+
+  /** Checks the tokens against the app API (the web-issued token may or may not be accepted there). */
+  async probe(): Promise<{ ok: boolean; status: number | null; message: string | null }> {
+    try {
+      await this.api('/v1/subscription/list', { limit: '1', sortOrder: 'desc', sortBy: 'subscribedAt' });
+      return { ok: true, status: 200, message: null };
+    } catch (e) {
+      return { ok: false, status: e instanceof XyzError ? e.status : null, message: (e as Error).message };
+    }
   }
 
   private async refresh(): Promise<void> {
@@ -260,7 +370,19 @@ export class XiaoyuzhouClient {
     this.refreshing = (async () => {
       const t = this.tokens();
       if (!t) throw new XyzError('小宇宙未登录', 401);
-      const { res, json } = await this.post(`${API}/app_auth_tokens.refresh`, {}, this.headers(t, { 'x-jike-refresh-token': t.refresh }));
+      let { res, json } = await this.post(`${API}/app_auth_tokens.refresh`, {}, this.headers(t, { 'x-jike-refresh-token': t.refresh }));
+      if (!res.ok) {
+        // QR (web) logins refresh on the web API with cookies
+        const jar = new Map([
+          ['x-jike-access-token', t.access],
+          ['x-jike-refresh-token', t.refresh],
+        ]);
+        ({ res, json } = await this.post(`${WEB_API}/app_auth_tokens.refresh`, {}, this.webHeaders(jar, { 'x-jike-refresh-token': t.refresh })));
+        absorbCookies(jar, res);
+        if (res.ok) {
+          json = { data: { accessToken: tokenFrom(json, res, 'access') ?? jar.get('x-jike-access-token'), refreshToken: tokenFrom(json, res, 'refresh') ?? jar.get('x-jike-refresh-token') } };
+        }
+      }
       const a = this.read()!;
       if (!res.ok) {
         this.write({ ...a, expired: true });

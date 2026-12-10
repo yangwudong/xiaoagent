@@ -24,6 +24,7 @@ function fakeXyz() {
     podcast: { pid: PID, title: '知行小酒馆', author: '有知有行', image: { picUrl: 'https://img/z.jpg' } },
   });
   const all = Array.from({ length: 120 }, (_, i) => ep(120 - i)); // newest first, 120 > Apple's cap in this test
+  let qrPolls = 0;
   const impl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const headers = (init?.headers ?? {}) as Record<string, string>;
@@ -31,11 +32,25 @@ function fakeXyz() {
     calls.push({ url, headers, body });
     const json = (status: number, data: unknown, extra: Record<string, string> = {}) =>
       new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', ...extra } });
-    if (url.endsWith('/v1/auth/send-code')) return json(200, { data: { ok: true } });
-    if (url.endsWith('/v1/auth/login-with-sms')) {
-      if (body.verifyCode !== '123456') return json(400, { message: '验证码错误' });
-      return json(200, { data: { user: { nickname: '杰克' } } }, { 'x-jike-access-token': ACCESS1, 'x-jike-refresh-token': REFRESH });
+    // web QR login (accounts.xiaoyuzhoufm.com / web-api)
+    if (url === 'https://accounts.xiaoyuzhoufm.com/login') return new Response('<script type="module" src="/assets/index-Abc12345.js"></script>');
+    if (url === 'https://accounts.xiaoyuzhoufm.com/assets/index-Abc12345.js')
+      return new Response('const foo=1,xwe="appid123456";headers:{"x-midway-app-id":xwe}');
+    if (url.endsWith('/v1/auth/qrcode/create')) {
+      if (headers['x-midway-app-id'] !== 'appid123456' || body.clientId !== 'xyz-web') return json(400, { message: 'bad app' });
+      return json(200, { id: 'qr1', url: 'https://www.xiaoyuzhoufm.com/qr?id=qr1' }, { 'set-cookie': 'sid=abc; Path=/; HttpOnly' });
     }
+    if (url.endsWith('/v1/auth/qrcode/login')) {
+      if (body.id !== 'qr1' || !String(headers.Cookie ?? '').includes('sid=abc')) return json(401, { code: 21 });
+      qrPolls++;
+      if (qrPolls === 1) return json(200, { status: 'WAITTING' });
+      if (qrPolls === 2) return json(200, { status: 'SCANNED' });
+      const h = new Headers({ 'content-type': 'application/json' });
+      h.append('set-cookie', `x-jike-access-token=${ACCESS1}; Domain=.xiaoyuzhoufm.com; Path=/`);
+      h.append('set-cookie', `x-jike-refresh-token=${REFRESH}; Domain=.xiaoyuzhoufm.com; Path=/`);
+      return new Response(JSON.stringify({ status: 'CONFIRMED' }), { status: 200, headers: h });
+    }
+    if (url.endsWith('/web/user/get-me')) return json(200, { data: { nickname: '杰克' } });
     if (url.endsWith('/app_auth_tokens.refresh')) {
       if (headers['x-jike-refresh-token'] !== REFRESH) return json(401, {});
       validAccess = ACCESS2;
@@ -77,18 +92,20 @@ describe('小宇宙 account (ADR-011)', () => {
     expect(xyzPidFromUrl('https://example.com/feed.xml')).toBeNull();
   });
 
-  it('logs in with phone + SMS code, seals tokens, masks the phone', async () => {
-    await expect(xyz.login('13812345678', '000000')).rejects.toThrow('验证码错误');
-    await xyz.sendCode('+86 138-1234-5678');
-    const v = await xyz.login('13812345678', '123456');
-    expect(v).toMatchObject({ loggedIn: true, phone: '138****5678', nickname: '杰克' });
+  it('logs in by scanning a QR code; tokens come from Set-Cookie and are sealed', async () => {
+    const start = await xyz.startQrLogin();
+    expect(start.url).toBe('https://www.xiaoyuzhoufm.com/qr?id=qr1');
+    expect(await xyz.pollQrLogin(start.sessionId)).toEqual({ status: 'WAITTING' });
+    expect(await xyz.pollQrLogin(start.sessionId)).toEqual({ status: 'SCANNED' });
+    const done = await xyz.pollQrLogin(start.sessionId);
+    expect(done.status).toBe('CONFIRMED');
+    expect(done.account).toMatchObject({ loggedIn: true, nickname: '杰克' });
     const raw = db.getSettingRaw('xyz_account')!;
     expect(raw).not.toContain(ACCESS1);
     expect(raw).not.toContain(REFRESH);
-    expect(raw).not.toContain('13812345678');
-    const login = fake.calls.filter((c) => c.url.endsWith('/v1/auth/login-with-sms')).at(-1)!;
-    expect(login.headers['User-Agent']).toMatch(/^Xiaoyuzhou\//);
-    expect(login.body).toEqual({ areaCode: '+86', mobilePhoneNumber: '13812345678', verifyCode: '123456' });
+    // the session is single-use
+    expect(await xyz.pollQrLogin(start.sessionId)).toEqual({ status: 'EXPIRED' });
+    expect(await xyz.pollQrLogin('made-up')).toEqual({ status: 'EXPIRED' });
   });
 
   it('pages through the full episode list and refreshes the token once on 401', async () => {

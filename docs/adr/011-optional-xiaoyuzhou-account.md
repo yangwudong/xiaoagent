@@ -13,12 +13,15 @@
 
 ## 决策（Decision）
 1. **默认关闭**：没登录时行为完全不变，仍走 RSS → 其他公开 RSS → Apple 目录。
-2. **登录**：在网页「有声与播客」里输入手机号，收到短信后填验证码，还要再输一次**管理员密码**（规则同 ADR-008 §3）。
+2. **登录（2026-12-10 修订：改为扫码）**：在网页「有声与播客」里点「扫码登录」，先输一次**管理员密码**（规则同 ADR-008 §3），再用小宇宙 App 扫码并确认。
+   - **为什么不用短信**：参考项目用的 `podcaster-api…/v1/auth/send-code` 现在返回 404。现网的登录页 `accounts.xiaoyuzhoufm.com` 把登录接口迁到了 `web-api`，而且发短信前必须先通过**阿里云滑块验证码**，服务器端无法完成。
+   - **扫码流程**（读小宇宙登录页前端代码整理）：`POST web-api/v1/auth/qrcode/create {clientId:'xyz-web'}`，请求头带 `x-midway-app-id`。这个值每次从登录页的公开脚本里读出来，缓存 6 小时，不写死在代码里。接着每秒轮询一次 `POST /v1/auth/qrcode/login {id}`，状态依次为 WAITTING → SCANNED → CONFIRMED；返回 401 且 `code=21` 表示二维码过期。确认后，凭证在 `Set-Cookie` 的 `x-jike-access-token` / `x-jike-refresh-token` 里。
+   - 刷新 token 时，先试 App 的刷新接口，失败再用 `web-api/app_auth_tokens.refresh`（以 Cookie 方式）。登录成功后会用新 token 调一次 App 接口自检，结果写进日志。
    - 登录凭证（access / refresh token、deviceId）用 `data/secret.key` 做 AES-256-GCM 加密后存库，AAD 为 `xiaoagent:xyz:*`。
-   - 手机号只保存打码后的形式。
+   - 扫码登录不保存手机号。
    - 退出登录会清除凭证。
-3. **请求方式**：照参考项目带上 App 请求头，`redirect: 'error'`，只调用固定的几个接口：
-   - 发送验证码、短信登录、刷新 token
+3. **请求方式**：内容类接口照参考项目带上 App 请求头，`redirect: 'error'`，只调用固定的几个接口：
+   - 刷新 token
    - 搜索 `type=PODCAST`、单集列表、订阅列表
 4. **错误处理**：401 时自动刷新一次；刷新失败就标记为「需要重新登录」，并在网页上提示；不会无限重试。
 5. **用在哪**：

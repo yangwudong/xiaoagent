@@ -35,7 +35,8 @@ import { MediaLibrary } from './media/library.js';
 import { LocalMusicIndex } from './media/local-music.js';
 import { AudioLibrary } from './media/audio-library.js';
 import { PodcastService, searchApplePodcasts } from './media/podcasts.js';
-import { XiaoyuzhouClient, XyzError, xyzPidFromUrl } from './media/xiaoyuzhou.js';
+import QRCode from 'qrcode';
+import { XiaoyuzhouClient, XyzError } from './media/xiaoyuzhou.js';
 import type { DirectMedia } from './player/session.js';
 import type { AudioCategory, AudioAlbumKind } from '@xiaoagent/shared';
 import { SourceHost } from './sources/host.js';
@@ -1165,24 +1166,29 @@ export async function buildApp(
 
   app.get('/api/xiaoyuzhou/account', async () => ({ account: xyz.view() }));
 
-  app.post<{ Body: { phone?: string; password?: string } }>('/api/xiaoyuzhou/send-code', async (req, reply) => {
+  // QR login: start needs the admin password; the poll only works with the session id it returned.
+  app.post<{ Body: { password?: string } }>('/api/xiaoyuzhou/qr/start', async (req, reply) => {
     if (!requireJson(req)) return reply.code(415).send({ error: '需要 JSON 请求' });
     const err = checkAiPassword(req.body?.password);
     if (err) return reply.code(403).send({ error: err, needPassword: true });
     try {
-      await xyz.sendCode(req.body?.phone ?? '');
-      return { ok: true };
+      const r = await xyz.startQrLogin();
+      return { sessionId: r.sessionId, expiresAt: r.expiresAt, qrSvg: await QRCode.toString(r.url, { type: 'svg', margin: 1, width: 200 }) };
     } catch (e) {
       return xyzFail(reply, e);
     }
   });
 
-  app.post<{ Body: { phone?: string; code?: string; password?: string } }>('/api/xiaoyuzhou/login', async (req, reply) => {
+  app.post<{ Body: { sessionId?: string } }>('/api/xiaoyuzhou/qr/poll', async (req, reply) => {
     if (!requireJson(req)) return reply.code(415).send({ error: '需要 JSON 请求' });
-    const err = checkAiPassword(req.body?.password);
-    if (err) return reply.code(403).send({ error: err, needPassword: true });
     try {
-      return { account: await xyz.login(req.body?.phone ?? '', req.body?.code ?? '') };
+      const r = await xyz.pollQrLogin(String(req.body?.sessionId ?? ''));
+      if (r.status === 'CONFIRMED') {
+        const probe = await xyz.probe();
+        logger.info('media', `xiaoyuzhou: app API with QR token → ${probe.ok ? 'ok' : `HTTP ${probe.status} ${probe.message}`}`);
+        return { ...r, apiOk: probe.ok, apiError: probe.ok ? null : probe.message };
+      }
+      return r;
     } catch (e) {
       return xyzFail(reply, e);
     }
