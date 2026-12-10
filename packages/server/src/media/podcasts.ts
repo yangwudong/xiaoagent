@@ -250,6 +250,11 @@ export class PodcastService {
 
   /** Subscribe by RSS URL or Apple Podcasts page URL. Fetches the feed immediately. */
   async subscribe(input: { feedUrl?: string; appleId?: string; title?: string }): Promise<PodcastSubscription> {
+    // Old pages / pasted feeds may not carry the Apple id: recover it from the directory by title + feed.
+    if (!input.appleId && input.title && input.feedUrl && /xyzfm\.space/.test(input.feedUrl)) {
+      const hit = (await searchApplePodcasts(input.title).catch(() => [])).find((r) => r.feedUrl === input.feedUrl);
+      if (hit) input = { ...input, appleId: hit.appleId };
+    }
     try {
       // With a title we can still look for another public RSS; keep Apple's episode list as the last resort.
       return await this.subscribeOnce(input, Boolean(input.title));
@@ -275,6 +280,16 @@ export class PodcastService {
     }
   }
 
+  /** Subscribe and log why it failed (the API only returns the message to the browser). */
+  async subscribeLogged(input: { feedUrl?: string; appleId?: string; title?: string }): Promise<PodcastSubscription> {
+    try {
+      return await this.subscribe(input);
+    } catch (e) {
+      this.log(`podcast: subscribe failed for ${input.feedUrl ?? `apple:${input.appleId}`}: ${(e as Error).message}`);
+      throw e;
+    }
+  }
+
   private async subscribeOnce(input: { feedUrl?: string; appleId?: string }, rssOnly = false): Promise<PodcastSubscription> {
     let feedUrl = input.feedUrl?.trim() ?? '';
     let appleId = input.appleId?.trim() || null;
@@ -292,7 +307,15 @@ export class PodcastService {
       throw new Error('小宇宙链接暂不支持直接订阅：请在 Apple 播客里搜索同名节目，或粘贴它的 RSS 地址');
     }
     if (!/^https?:\/\//i.test(feedUrl)) throw new Error('请填写 RSS 地址（http/https）');
-    const feed = await this.loadFeed(feedUrl, appleId, rssOnly);
+    let feed: ParsedFeed;
+    try {
+      feed = await this.loadFeed(feedUrl, appleId, rssOnly);
+    } catch (e) {
+      if (!appleId && !rssOnly && /xyzfm\.space/.test(feedUrl)) {
+        throw new Error('这是小宇宙托管的 RSS，服务器读不到：请改为粘贴这档节目的 Apple 播客链接，或在上方按节目名搜索后订阅');
+      }
+      throw e;
+    }
     if (feed.episodes.length === 0) throw new Error('订阅里没有可播放的音频单集');
     const id = podcastId(feedUrl);
     this.db.db

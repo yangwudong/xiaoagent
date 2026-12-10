@@ -1155,7 +1155,7 @@ export async function buildApp(
 
   app.post<{ Body: { feedUrl?: string; appleId?: string } }>('/api/podcasts', async (req, reply) => {
     try {
-      return { podcast: await podcasts.subscribe(req.body ?? {}) };
+      return { podcast: await podcasts.subscribeLogged(req.body ?? {}) };
     } catch (e) {
       return reply.code(400).send({ error: (e as Error).message });
     }

@@ -199,14 +199,19 @@ async function searchPodcasts() {
   }
 }
 
+const subscribeError = ref<string | null>(null);
+
 async function subscribe(body: { feedUrl?: string; appleId?: string; title?: string }, key: string) {
   subscribing.value = key;
+  subscribeError.value = null;
   try {
     const r = await api<{ podcast: PodcastSubscription }>('/api/podcasts', { method: 'POST', body: JSON.stringify(body) });
-    emit('notify', `已订阅：${r.podcast.title}（${r.podcast.episodeCount} 期）`);
+    const already = podcasts.value.some((p) => p.id === r.podcast.id);
+    emit('notify', `${already ? '已在订阅中' : '已订阅'}：${r.podcast.title}（${r.podcast.episodeCount} 期）`);
     rssUrl.value = '';
     await load();
   } catch (e) {
+    subscribeError.value = (e as Error).message;
     emit('notify', (e as Error).message, true);
   } finally {
     subscribing.value = null;
@@ -321,6 +326,7 @@ const isCurrentEpisode = (e: AudioEpisode) => openAlbum.value?.progress?.episode
             <LoaderCircle v-if="subscribing === 'rss'" class="animate-spin" /><Plus v-else /> 订阅
           </button>
         </form>
+        <p v-if="subscribeError" class="rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-300">{{ subscribeError }}</p>
         <p class="text-[11px] text-slate-500">小宇宙托管的 RSS 不允许服务器抓取：会先找同名节目的其他公开 RSS，没有就用 Apple 播客目录里的单集（最多最近 200 期）。</p>
       </div>
     </div>
