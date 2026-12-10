@@ -11,3 +11,7 @@ target/
 *.tsbuildinfo
 .DS_Store
 *.log
+
+# Mac app (ADR-012)
+packages/mac-app/.build/
+packages/mac-app/build/

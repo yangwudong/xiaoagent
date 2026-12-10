@@ -69,7 +69,7 @@ export async function buildApp(
   let xyzRef: XiaoyuzhouClient | null = null;
   const logger = createLogger({
     enabled: opts.logger ?? false,
-    redact: (m) => redactSecrets(m, [...(aiStoreRef?.secrets() ?? []), ...(xyzRef?.secrets() ?? [])]),
+    redact: (m) => redactSecrets(m, [...(aiStoreRef?.secrets() ?? []), ...(xyzRef?.secrets() ?? [])]).replace(/xa_app_[A-Za-z0-9_-]{8,}/g, 'xa_app_••••••'),
   });
   const dbPath = opts.dbPath ?? path.join(config.dataDir, 'xiaoagent.db');
   const db = new AppDatabase(dbPath);
@@ -269,7 +269,8 @@ export async function buildApp(
     }
     if (urlPath === '/api/ws') {
       const cookies = parseCookieHeader(req.headers.cookie);
-      const validSession = auth.validateCookieToken(cookies[SESSION_COOKIE_NAME]);
+      const validSession =
+        auth.validateCookieToken(cookies[SESSION_COOKIE_NAME]) || auth.validateAppTokenHeader(req.headers.authorization);
       const validOrigin = auth.isOriginAllowed(req.headers.origin, req.headers.host);
       if (!validSession || !validOrigin) {
         socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
@@ -375,6 +376,14 @@ export async function buildApp(
       authenticated: true,
       mustChangePassword: auth.mustChangePassword(),
     };
+  });
+
+  // ADR-012: native app → browser session for its embedded web view (Bearer app token in, cookie out).
+  app.post('/api/auth/app-session', async (req, reply) => {
+    if (!auth.validateAppTokenHeader(req.headers.authorization)) return reply.code(401).send({ error: '应用令牌无效或已吊销' });
+    const { cookieToken, expiresAt } = auth.createSession();
+    auth.setSessionCookie(reply, cookieToken);
+    return { cookieName: SESSION_COOKIE_NAME, cookieValue: cookieToken, expiresAt, mustChangePassword: auth.mustChangePassword() };
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
@@ -1139,6 +1148,23 @@ export async function buildApp(
       }
     }
   );
+
+  // ---- App tokens for native clients (ADR-012) ----
+  app.get('/api/app-tokens', async () => ({ tokens: db.listAppTokens() }));
+
+  app.post<{ Body: { name?: string } }>('/api/app-tokens', async (req, reply) => {
+    if (!requireJson(req)) return reply.code(415).send({ error: '需要 JSON 请求' });
+    if (db.listAppTokens().length >= 20) return reply.code(400).send({ error: '令牌太多了，先吊销不用的' });
+    const { id, token } = auth.createAppToken(req.body?.name ?? 'Mac App');
+    logger.info('auth', `app token created: ${id}`);
+    return { id, token };
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/app-tokens/:id', async (req, reply) => {
+    if (!db.deleteAppToken(req.params.id)) return reply.code(404).send({ error: '令牌不存在' });
+    logger.info('auth', `app token revoked: ${req.params.id}`);
+    return { ok: true };
+  });
 
   // ---- In-browser player (web listening; same /s/:token stream proxy as the speakers) ----
   const WEB_LISTENER = 'web';

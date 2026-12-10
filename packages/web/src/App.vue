@@ -37,7 +37,7 @@ import SettingsTab from './components/SettingsTab.vue';
 import SourcesTab from './components/SourcesTab.vue';
 import ConfirmHost from './components/ui/ConfirmHost.vue';
 import WebPlayerBar from './components/WebPlayerBar.vue';
-import { webPlayer } from './webPlayer';
+import { isNativeApp, webPlayer } from './webPlayer';
 
 type TabKey = 'players' | 'search' | 'audio' | 'sources' | 'playlists' | 'devices' | 'settings';
 
@@ -478,7 +478,7 @@ onUnmounted(() => {
         </div>
       </header>
 
-      <main class="mx-auto max-w-6xl px-4 pt-5" :class="webPlayer.visible ? 'pb-44 md:pb-28' : 'pb-24 md:pb-10'">
+      <main class="mx-auto max-w-6xl px-4 pt-5" :class="webPlayer.visible && !isNativeApp() ? 'pb-44 md:pb-28' : 'pb-24 md:pb-10'">
         <div class="mb-5 flex items-center gap-2.5">
           <component :is="TABS.find((t) => t.key === activeTab)!.icon" class="size-5 text-brand-400" />
           <h1 class="text-lg font-semibold text-white">{{ TABS.find((t) => t.key === activeTab)!.label }}</h1>

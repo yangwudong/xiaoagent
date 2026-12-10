@@ -126,6 +126,15 @@ export class AppDatabase {
         expires_at INTEGER NOT NULL
       );
 
+      -- ADR-012: long-lived, revocable access tokens for native clients (Mac app)
+      CREATE TABLE IF NOT EXISTS app_tokens (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        last_used_at INTEGER
+      );
+
       CREATE TABLE IF NOT EXISTS devices (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -461,6 +470,33 @@ export class AppDatabase {
       return false;
     }
     return true;
+  }
+
+  // ---- App tokens (ADR-012) ----
+
+  createAppToken(id: string, name: string, tokenHash: string): void {
+    this.db.prepare('INSERT INTO app_tokens (id, name, token_hash, created_at) VALUES (?, ?, ?, ?)').run(id, name, tokenHash, Date.now());
+  }
+
+  findAppToken(tokenHash: string): { id: string } | null {
+    return (this.db.prepare('SELECT id FROM app_tokens WHERE token_hash = ?').get(tokenHash) as { id: string } | undefined) ?? null;
+  }
+
+  touchAppToken(id: string): void {
+    this.db.prepare('UPDATE app_tokens SET last_used_at = ? WHERE id = ?').run(Date.now(), id);
+  }
+
+  listAppTokens(): Array<{ id: string; name: string; createdAt: number; lastUsedAt: number | null }> {
+    return (this.db.prepare('SELECT id, name, created_at, last_used_at FROM app_tokens ORDER BY created_at DESC').all() as Array<Record<string, unknown>>).map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      createdAt: Number(r.created_at),
+      lastUsedAt: (r.last_used_at as number | null) ?? null,
+    }));
+  }
+
+  deleteAppToken(id: string): boolean {
+    return this.db.prepare('DELETE FROM app_tokens WHERE id = ?').run(id).changes > 0;
   }
 
   deleteSession(tokenHash: string): void {

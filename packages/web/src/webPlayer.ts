@@ -10,6 +10,15 @@ import { loadPref, savePref } from './ui';
 
 export const WEB_TARGET = '__web__';
 
+/**
+ * ADR-012: inside the Mac app (WKWebView) "本机" playback is handed to the native player, which
+ * owns media keys / Now Playing / AirPlay. The page then hides its own player bar.
+ */
+type NativeBridge = { postMessage: (msg: unknown) => void };
+const nativeBridge = (): NativeBridge | null =>
+  (typeof window !== 'undefined' && (window as unknown as { webkit?: { messageHandlers?: { xiaoagent?: NativeBridge } } }).webkit?.messageHandlers?.xiaoagent) || null;
+export const isNativeApp = () => nativeBridge() !== null;
+
 interface AlbumCtx {
   albumId: string;
   title: string;
@@ -165,6 +174,8 @@ async function onError() {
 
 /** Play an album from its saved progress (or a given episode). */
 export async function playAlbumInBrowser(album: { id: string; title: string; episodeCount: number }, episodeIndex?: number) {
+  const bridge = nativeBridge();
+  if (bridge) return bridge.postMessage({ type: 'playAlbum', albumId: album.id, title: album.title, episodeCount: album.episodeCount, episodeIndex: episodeIndex ?? null });
   let index = episodeIndex ?? 0;
   let positionMs = 0;
   if (episodeIndex === undefined) {
@@ -181,6 +192,8 @@ export async function playAlbumInBrowser(album: { id: string; title: string; epi
 
 /** Play songs (search results / playlist) in the browser. */
 export async function playTracksInBrowser(tracks: TrackCandidate[], start = 0) {
+  const bridge = nativeBridge();
+  if (bridge) return bridge.postMessage({ type: 'playTracks', tracks: JSON.parse(JSON.stringify(tracks)), start });
   if (webPlayer.album && webPlayer.playing) await saveProgress();
   webPlayer.album = null;
   webPlayer.queue = tracks;
@@ -189,6 +202,8 @@ export async function playTracksInBrowser(tracks: TrackCandidate[], start = 0) {
 }
 
 export function appendTracksInBrowser(tracks: TrackCandidate[]) {
+  const bridge = nativeBridge();
+  if (bridge) return bridge.postMessage({ type: 'appendTracks', tracks: JSON.parse(JSON.stringify(tracks)) });
   if (webPlayer.album || !webPlayer.track) return playTracksInBrowser(tracks);
   webPlayer.queue = [...webPlayer.queue, ...tracks];
 }

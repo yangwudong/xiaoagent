@@ -28,7 +28,7 @@ import { api, formatMs } from '../api';
 import { confirmDialog } from '../confirm';
 import { AUDIO_CATEGORY_LABELS, formatAgo, formatHours, loadPref, savePref } from '../ui';
 import CoverArt from './ui/CoverArt.vue';
-import { playAlbumInBrowser, WEB_TARGET, webPlayer } from '../webPlayer';
+import { playAlbumInBrowser, WEB_TARGET, webPlayer, isNativeApp } from '../webPlayer';
 
 const props = defineProps<{ devices: DeviceWithPlayer[] }>();
 const emit = defineEmits<{ notify: [msg: string, isError?: boolean] }>();
@@ -50,7 +50,7 @@ const scope = ref<'home' | 'device'>('home');
 const cat = ref<CatFilter>(loadPref<CatFilter>('audio.cat', 'all'));
 const q = ref('');
 const showHidden = ref(false);
-const targetDeviceId = ref(loadPref<string>('audio.device', ''));
+const targetDeviceId = ref(loadPref<string>('audio.device', '') || (isNativeApp() ? WEB_TARGET : ''));
 const playing = ref<string | null>(null);
 
 const openAlbum = ref<AudioAlbum | null>(null);
@@ -71,7 +71,11 @@ watch(
   () => props.devices,
   (list) => {
     if (targetDeviceId.value === WEB_TARGET) return;
-    if (list.length > 0 && !list.some((d) => d.id === targetDeviceId.value)) {
+    if (list.length === 0) {
+      targetDeviceId.value = WEB_TARGET; // no speakers: listen here
+      return;
+    }
+    if (!list.some((d) => d.id === targetDeviceId.value)) {
       targetDeviceId.value = (list.find((d) => d.player.online) ?? list[0]).id;
     }
   },
@@ -443,7 +447,7 @@ watch(
         <label class="flex items-center gap-1.5 text-xs text-slate-500">
           <Speaker class="size-3.5" /> 播放到
           <select v-model="targetDeviceId" class="select py-1 text-xs">
-            <option :value="WEB_TARGET">🎧 本机（浏览器）</option>
+            <option :value="WEB_TARGET">🎧 {{ isNativeApp() ? '本机（Mac）' : '本机（浏览器）' }}</option>
             <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.player.online ? '●' : '○' }} {{ d.name }}</option>
           </select>
         </label>

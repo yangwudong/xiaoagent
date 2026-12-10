@@ -1,0 +1,43 @@
+name: Mac App
+
+# ADR-012: build check + ad-hoc signed XiaoAgent.app artifact. Never uses a real signing identity.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/mac-app/**'
+      - 'scripts/build-mac-app.sh'
+      - '.github/workflows/mac-app.yml'
+  pull_request:
+    paths:
+      - 'packages/mac-app/**'
+      - 'scripts/build-mac-app.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Build + ad-hoc sign
+        run: scripts/build-mac-app.sh
+
+      - name: Verify signature is ad-hoc
+        run: |
+          codesign -dv packages/mac-app/build/XiaoAgent.app 2>&1 | tee sig.txt
+          grep -q '^Signature=adhoc' sig.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: XiaoAgent-macOS-${{ github.sha }}
+          path: packages/mac-app/build/XiaoAgent.zip
+          retention-days: 30

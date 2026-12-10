@@ -3,6 +3,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { AppDatabase, hashToken } from '../db/index.js';
 
 export const SESSION_COOKIE_NAME = 'xa_session';
+export const APP_TOKEN_PREFIX = 'xa_app_';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 function scryptHash(password: string, salt: string): string {
@@ -99,8 +100,33 @@ export class AuthService {
 
   isAuthenticatedRequest(req: FastifyRequest): boolean {
     const cookieToken = req.cookies?.[SESSION_COOKIE_NAME];
-    return this.validateCookieToken(cookieToken);
+    return this.validateCookieToken(cookieToken) || this.validateAppTokenHeader(req.headers.authorization);
   }
+
+  // ---- App tokens (ADR-012): `Authorization: Bearer xa_app_…` for native clients ----
+
+  createAppToken(name: string): { id: string; token: string } {
+    const id = `apt_${crypto.randomBytes(6).toString('hex')}`;
+    const token = `${APP_TOKEN_PREFIX}${crypto.randomBytes(32).toString('base64url')}`;
+    this.db.createAppToken(id, name.trim().slice(0, 40) || 'Mac App', hashToken(token));
+    return { id, token };
+  }
+
+  /** Bearer app token → valid (and marks it used, at most once a minute). */
+  validateAppTokenHeader(authorization: string | undefined): boolean {
+    const m = /^Bearer\s+(xa_app_[A-Za-z0-9_-]{20,})$/.exec(authorization?.trim() ?? '');
+    if (!m) return false;
+    const row = this.db.findAppToken(hashToken(m[1]));
+    if (!row) return false;
+    const now = Date.now();
+    if ((this.lastTouch.get(row.id) ?? 0) < now - 60_000) {
+      this.lastTouch.set(row.id, now);
+      this.db.touchAppToken(row.id);
+    }
+    return true;
+  }
+
+  private lastTouch = new Map<string, number>();
 
   /**
    * Validates Origin header for WebSocket upgrades to mitigate CSWSH (ADR-001 §3).

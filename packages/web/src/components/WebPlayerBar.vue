@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { AlarmClock, Headphones, LoaderCircle, Pause, Play, RotateCcw, RotateCw, SkipBack, SkipForward, Volume2, VolumeX, X } from '@lucide/vue';
 import { formatMs } from '../api';
-import { closePlayer, next, prev, seekTo, setRate, setSleep, setVolume, skip, togglePlay, webPlayer } from '../webPlayer';
+import { closePlayer, isNativeApp, next, prev, seekTo, setRate, setSleep, setVolume, skip, togglePlay, webPlayer } from '../webPlayer';
 import { rangePct } from '../ui';
 import CoverArt from './ui/CoverArt.vue';
 
@@ -31,7 +31,7 @@ function commitSeek(v: number) {
 
 <template>
   <div
-    v-if="webPlayer.visible"
+    v-if="webPlayer.visible && !isNativeApp()"
     class="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-40 border-t border-white/[0.06] bg-slate-950/90 backdrop-blur-xl md:bottom-0"
   >
     <input

@@ -163,6 +163,29 @@ describe('AI config API (ADR-008)', () => {
     expect((await ctx.app.inject({ method: 'POST', url: '/api/xiaoyuzhou/qr/start', payload: {} })).statusCode).toBe(401);
   });
 
+  it('app tokens (ADR-012): Bearer access, cookie exchange, revocation', async () => {
+    const created = await ctx.app.inject({ method: 'POST', url: '/api/app-tokens', headers: { cookie }, payload: { name: 'MacBook' } });
+    expect(created.statusCode).toBe(200);
+    const { id, token } = created.json();
+    expect(token).toMatch(/^xa_app_/);
+    const bearer = { authorization: `Bearer ${token}` };
+    expect((await ctx.app.inject({ method: 'GET', url: '/api/ai/config', headers: bearer })).statusCode).toBe(200);
+    // the listing never returns the token
+    const list = await ctx.app.inject({ method: 'GET', url: '/api/app-tokens', headers: bearer });
+    expect(list.body).not.toContain(token);
+    expect(list.json().tokens[0]).toMatchObject({ id, name: 'MacBook' });
+    // exchange for a web-view session cookie
+    const ex = await ctx.app.inject({ method: 'POST', url: '/api/auth/app-session', headers: bearer });
+    expect(ex.statusCode).toBe(200);
+    expect(ex.json().cookieName).toBe('xa_session');
+    expect((await ctx.app.inject({ method: 'GET', url: '/api/ai/config', headers: { cookie: `xa_session=${ex.json().cookieValue}` } })).statusCode).toBe(200);
+    // garbage / wrong prefix / revoked tokens fail
+    expect((await ctx.app.inject({ method: 'GET', url: '/api/ai/config', headers: { authorization: 'Bearer xa_app_nope_nope_nope_nope_nope' } })).statusCode).toBe(401);
+    expect((await ctx.app.inject({ method: 'POST', url: '/api/auth/app-session', headers: { authorization: 'Bearer abc' } })).statusCode).toBe(401);
+    expect((await ctx.app.inject({ method: 'DELETE', url: `/api/app-tokens/${id}`, headers: { cookie } })).statusCode).toBe(200);
+    expect((await ctx.app.inject({ method: 'GET', url: '/api/ai/config', headers: bearer })).statusCode).toBe(401);
+  });
+
   it('can disable AI without the password', async () => {
     const r = await put({ enabled: false });
     expect(r.json().config.active).toBe(false);

@@ -25,7 +25,7 @@ import { api, formatMs } from '../api';
 import { confirmDialog } from '../confirm';
 import { formatAgo, loadPref, savePref } from '../ui';
 import CoverArt from './ui/CoverArt.vue';
-import { playTracksInBrowser, WEB_TARGET } from '../webPlayer';
+import { playTracksInBrowser, WEB_TARGET, isNativeApp } from '../webPlayer';
 import PlatformBadge from './ui/PlatformBadge.vue';
 
 const props = defineProps<{
@@ -45,7 +45,7 @@ const loadingDetail = ref(false);
 const history = ref<PlayHistoryRecord[]>([]);
 const loadingHistory = ref(false);
 const newName = ref('');
-const targetDeviceId = ref(loadPref<string>('playlists.device', ''));
+const targetDeviceId = ref(loadPref<string>('playlists.device', '') || (isNativeApp() ? WEB_TARGET : ''));
 const playingAll = ref(false);
 const playingKey = ref<string | null>(null);
 
@@ -53,7 +53,11 @@ watch(
   () => props.devices,
   (list) => {
     if (targetDeviceId.value === WEB_TARGET) return;
-    if (list.length > 0 && !list.some((d) => d.id === targetDeviceId.value)) {
+    if (list.length === 0) {
+      targetDeviceId.value = WEB_TARGET; // no speakers: listen here
+      return;
+    }
+    if (!list.some((d) => d.id === targetDeviceId.value)) {
       targetDeviceId.value = (list.find((d) => d.player.online) ?? list[0]).id;
     }
   },
@@ -309,7 +313,7 @@ async function importPlaylist(ev: Event) {
               <label class="flex items-center gap-1.5 text-xs text-slate-500">
                 <Speaker class="size-3.5" />
                 <select v-model="targetDeviceId" class="select py-1.5 text-xs">
-                  <option :value="WEB_TARGET">🎧 本机（浏览器）</option>
+                  <option :value="WEB_TARGET">🎧 {{ isNativeApp() ? '本机（Mac）' : '本机（浏览器）' }}</option>
                   <option v-for="d in devices" :key="d.id" :value="d.id">
                     {{ d.player.online ? '●' : '○' }} {{ d.name }}
                   </option>

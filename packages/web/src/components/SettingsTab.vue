@@ -16,6 +16,7 @@ import { api } from '../api';
 import { confirmDialog } from '../confirm';
 import AiSettingsCard from './AiSettingsCard.vue';
 import MediaLibraryCard from './MediaLibraryCard.vue';
+import AppTokensCard from './AppTokensCard.vue';
 import PlatformBadge from './ui/PlatformBadge.vue';
 import ToggleSwitch from './ui/ToggleSwitch.vue';
 
@@ -260,6 +261,8 @@ function cachePct(): number {
           </div>
         </div>
       </section>
+
+      <AppTokensCard @notify="(m: string, e?: boolean) => emit('notify', m, e)" />
 
       <!-- Password -->
       <section class="card space-y-3 p-4">
