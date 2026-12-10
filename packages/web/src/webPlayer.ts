@@ -19,6 +19,53 @@ const nativeBridge = (): NativeBridge | null =>
   (typeof window !== 'undefined' && (window as unknown as { webkit?: { messageHandlers?: { xiaoagent?: NativeBridge } } }).webkit?.messageHandlers?.xiaoagent) || null;
 export const isNativeApp = () => nativeBridge() !== null;
 
+/** Page → native player command (Mac app only). */
+function nativeCommand(cmd: string, args: Record<string, unknown> = {}): boolean {
+  const b = nativeBridge();
+  if (!b) return false;
+  b.postMessage({ type: 'command', cmd, ...args });
+  return true;
+}
+
+interface NativeState {
+  track: TrackCandidate | null;
+  album: { albumId: string; title: string; episodeCount: number; index: number } | null;
+  queue: TrackCandidate[];
+  queueIndex: number;
+  playing: boolean;
+  loading: boolean;
+  positionMs: number;
+  durationMs: number;
+  rate: number;
+  volume: number;
+  audioId: string | null;
+  sleepAt: number | null;
+  error: string | null;
+}
+
+// Native → page: the Mac app pushes its player state (window.__xaNativeState(json)).
+if (typeof window !== 'undefined') {
+  (window as unknown as { __xaNativeState?: (s: NativeState) => void }).__xaNativeState = (s) => {
+    Object.assign(webPlayer, {
+      visible: Boolean(s.track),
+      track: s.track,
+      album: s.album,
+      queue: s.queue,
+      queueIndex: s.queueIndex,
+      playing: s.playing,
+      loading: s.loading,
+      positionMs: s.positionMs,
+      positionAt: Date.now(),
+      durationMs: s.durationMs,
+      rate: s.rate,
+      volume: s.volume,
+      audioId: s.audioId,
+      sleepAt: s.sleepAt,
+      error: s.error,
+    });
+  };
+}
+
 interface AlbumCtx {
   albumId: string;
   title: string;
@@ -41,7 +88,19 @@ export const webPlayer = reactive({
   volume: loadPref<number>('web.volume', 1),
   error: null as string | null,
   sleepAt: null as number | null,
+  /** id of the current stream token (spectrum lookup) */
+  audioId: null as string | null,
+  /** when positionMs was last measured (smooth spectrum between native updates) */
+  positionAt: 0,
 });
+
+/** Live position estimate for animations (exact for <audio>, interpolated for native updates). */
+export function livePositionMs(): number {
+  if (!isNativeApp() && audio) return Math.round((audio.currentTime || 0) * 1000);
+  if (!webPlayer.playing || !webPlayer.positionAt) return webPlayer.positionMs;
+  const pos = webPlayer.positionMs + (Date.now() - webPlayer.positionAt) * webPlayer.rate;
+  return webPlayer.durationMs > 0 ? Math.min(webPlayer.durationMs, pos) : pos;
+}
 
 let audio: HTMLAudioElement | null = null;
 let saveTimer: ReturnType<typeof setInterval> | null = null;
@@ -106,8 +165,9 @@ async function load(body: Record<string, unknown>, startMs = 0, autoplay = true)
   webPlayer.loading = true;
   webPlayer.error = null;
   try {
-    const r = await api<{ url: string; track: TrackCandidate }>('/api/web-player/stream', { method: 'POST', body: JSON.stringify(body) });
+    const r = await api<{ url: string; track: TrackCandidate; audioId: string }>('/api/web-player/stream', { method: 'POST', body: JSON.stringify(body) });
     webPlayer.track = r.track;
+    webPlayer.audioId = r.audioId;
     webPlayer.positionMs = startMs;
     webPlayer.durationMs = (r.track.durationSec ?? 0) * 1000;
     lastUrlAt = Date.now();
@@ -191,6 +251,22 @@ export async function playAlbumInBrowser(album: { id: string; title: string; epi
 }
 
 /** Play songs (search results / playlist) in the browser. */
+/** Jump to an entry of the current song queue. */
+export async function playQueueIndex(i: number) {
+  if (nativeCommand('queueIndex', { index: i })) return;
+  if (i < 0 || i >= webPlayer.queue.length) return;
+  if (webPlayer.album) return;
+  webPlayer.queueIndex = i;
+  await loadCurrent();
+}
+
+export function removeFromQueue(i: number) {
+  if (nativeCommand('queueRemove', { index: i })) return;
+  if (i === webPlayer.queueIndex || i < 0 || i >= webPlayer.queue.length) return;
+  webPlayer.queue.splice(i, 1);
+  if (i < webPlayer.queueIndex) webPlayer.queueIndex -= 1;
+}
+
 export async function playTracksInBrowser(tracks: TrackCandidate[], start = 0) {
   const bridge = nativeBridge();
   if (bridge) return bridge.postMessage({ type: 'playTracks', tracks: JSON.parse(JSON.stringify(tracks)), start });
@@ -209,6 +285,7 @@ export function appendTracksInBrowser(tracks: TrackCandidate[]) {
 }
 
 export function togglePlay() {
+  if (nativeCommand('togglePlay')) return;
   const a = el();
   if (!webPlayer.track) return;
   // a token issued long ago may have expired: refresh the URL before resuming
@@ -218,16 +295,19 @@ export function togglePlay() {
 }
 
 export function seekTo(ms: number) {
+  if (nativeCommand('seek', { ms })) return;
   const a = el();
   a.currentTime = Math.max(0, ms / 1000);
   webPlayer.positionMs = Math.round(a.currentTime * 1000);
 }
 
 export function skip(deltaSec: number) {
+  if (nativeCommand('skip', { seconds: deltaSec })) return;
   seekTo(webPlayer.positionMs + deltaSec * 1000);
 }
 
 export async function next() {
+  if (nativeCommand('next')) return;
   const al = webPlayer.album;
   if (al) {
     if (al.index + 1 >= al.episodeCount) return;
@@ -242,6 +322,7 @@ export async function next() {
 }
 
 export async function prev() {
+  if (nativeCommand('prev')) return;
   if (webPlayer.positionMs > 5000) return seekTo(0);
   const al = webPlayer.album;
   if (al) {
@@ -257,18 +338,21 @@ export async function prev() {
 }
 
 export function setRate(rate: number) {
+  if (nativeCommand('rate', { rate })) return;
   webPlayer.rate = rate;
   savePref('web.rate', rate);
   el().playbackRate = rate;
 }
 
 export function setVolume(v: number) {
+  if (nativeCommand('volume', { volume: v })) return;
   webPlayer.volume = Math.max(0, Math.min(1, v));
   savePref('web.volume', webPlayer.volume);
   el().volume = webPlayer.volume;
 }
 
 export function setSleep(minutes: number | null) {
+  if (nativeCommand('sleep', { minutes })) return;
   if (sleepTimer) clearTimeout(sleepTimer);
   sleepTimer = null;
   webPlayer.sleepAt = minutes ? Date.now() + minutes * 60_000 : null;
@@ -281,6 +365,7 @@ export function setSleep(minutes: number | null) {
 }
 
 export async function closePlayer() {
+  if (nativeCommand('stop')) return;
   const a = el();
   if (!a.paused) a.pause();
   await saveProgress();

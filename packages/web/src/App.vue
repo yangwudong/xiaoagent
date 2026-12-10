@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch, type Component } from 'vu
 import {
   AudioLines,
   BookHeadphones,
+  Headphones,
   CircleCheck,
   CircleExclamationPoint,
   Eye,
@@ -29,6 +30,7 @@ import type {
 } from '@xiaoagent/shared';
 import { api } from './api';
 import AudioTab from './components/AudioTab.vue';
+import LocalPlayerTab from './components/LocalPlayerTab.vue';
 import DevicesVoiceTab from './components/DevicesVoiceTab.vue';
 import PlayersTab from './components/PlayersTab.vue';
 import PlaylistsTab from './components/PlaylistsTab.vue';
@@ -39,7 +41,7 @@ import ConfirmHost from './components/ui/ConfirmHost.vue';
 import WebPlayerBar from './components/WebPlayerBar.vue';
 import { isNativeApp, webPlayer } from './webPlayer';
 
-type TabKey = 'players' | 'search' | 'audio' | 'sources' | 'playlists' | 'devices' | 'settings';
+type TabKey = 'players' | 'local' | 'search' | 'audio' | 'sources' | 'playlists' | 'devices' | 'settings';
 
 interface Toast {
   id: number;
@@ -48,6 +50,7 @@ interface Toast {
 }
 
 const TABS: Array<{ key: TabKey; label: string; short: string; icon: Component }> = [
+  { key: 'local', label: '本机播放', short: '本机', icon: Headphones },
   { key: 'players', label: '音箱控制台', short: '音箱', icon: Speaker },
   { key: 'search', label: '搜歌点播', short: '搜歌', icon: Search },
   { key: 'audio', label: '有声与播客', short: '有声', icon: BookHeadphones },
@@ -91,10 +94,16 @@ const isAppReady = computed(
   () => authStatus.value.authenticated && !authStatus.value.mustChangePassword
 );
 
-watch(activeTab, (t) => {
-  const target = `#/${t}`;
-  if (location.hash !== target) history.replaceState(null, '', target);
-});
+watch(
+  activeTab,
+  (t) => {
+    const target = `#/${t}`;
+    if (location.hash !== target) history.replaceState(null, '', target);
+    // Mac app: hide its native player bar while the full-size 本机播放 view is open
+    (window as unknown as { webkit?: { messageHandlers?: { xiaoagent?: { postMessage: (m: unknown) => void } } } }).webkit?.messageHandlers?.xiaoagent?.postMessage({ type: 'tab', tab: t });
+  },
+  { immediate: true }
+);
 
 function onHashChange() {
   activeTab.value = tabFromHash();
@@ -430,7 +439,7 @@ onUnmounted(() => {
             <button
               v-for="(t, i) in TABS"
               :key="t.key"
-              class="relative inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm transition"
+              class="relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-sm transition xl:px-3"
               :class="
                 activeTab === t.key
                   ? 'bg-white/[0.08] font-medium text-white shadow-sm'
@@ -440,18 +449,22 @@ onUnmounted(() => {
               @click="activeTab = t.key"
             >
               <component :is="t.icon" class="size-4" :class="activeTab === t.key ? 'text-brand-300' : ''" />
-              <span class="hidden lg:inline">{{ t.label }}</span>
-              <span class="lg:hidden">{{ t.short }}</span>
+              <span class="hidden xl:inline">{{ t.label }}</span>
+              <span class="xl:hidden">{{ t.short }}</span>
               <span
                 v-if="t.key === 'sources' && unhealthySources > 0"
                 class="absolute right-1 top-1 size-1.5 rounded-full bg-rose-500"
               />
+              <span
+                v-if="t.key === 'local' && webPlayer.playing"
+                class="status-dot is-live absolute right-1 top-1 size-1.5 rounded-full bg-emerald-400"
+              />
             </button>
           </nav>
 
-          <div class="flex items-center gap-2">
+          <div class="flex shrink-0 items-center gap-2">
             <span
-              class="chip hidden sm:inline-flex"
+              class="chip hidden whitespace-nowrap sm:inline-flex"
               :class="onlineCount > 0 ? 'chip-ok' : 'chip-muted'"
               :data-tip="wsState === 'open' ? '实时通道已连接' : '实时通道重连中...'"
             >
@@ -478,7 +491,7 @@ onUnmounted(() => {
         </div>
       </header>
 
-      <main class="mx-auto max-w-6xl px-4 pt-5" :class="webPlayer.visible && !isNativeApp() ? 'pb-44 md:pb-28' : 'pb-24 md:pb-10'">
+      <main class="mx-auto max-w-6xl px-4 pt-5" :class="webPlayer.visible && !isNativeApp() && activeTab !== 'local' ? 'pb-44 md:pb-28' : 'pb-24 md:pb-10'">
         <div class="mb-5 flex items-center gap-2.5">
           <component :is="TABS.find((t) => t.key === activeTab)!.icon" class="size-5 text-brand-400" />
           <h1 class="text-lg font-semibold text-white">{{ TABS.find((t) => t.key === activeTab)!.label }}</h1>
@@ -504,6 +517,7 @@ onUnmounted(() => {
           @refresh="loadAll"
         />
         <AudioTab v-else-if="activeTab === 'audio'" :devices="devices" @notify="notify" />
+        <LocalPlayerTab v-else-if="activeTab === 'local'" @notify="notify" @goto="(t: string) => (activeTab = t as TabKey)" />
         <SourcesTab v-else-if="activeTab === 'sources'" :sources="sources" @notify="notify" @refresh="loadAll" />
         <PlaylistsTab
           v-else-if="activeTab === 'playlists'"
@@ -523,11 +537,11 @@ onUnmounted(() => {
         <SettingsTab v-else-if="activeTab === 'settings'" @notify="notify" />
       </main>
 
-      <WebPlayerBar />
+      <WebPlayerBar v-if="activeTab !== 'local'" />
 
       <!-- Mobile bottom nav -->
       <nav
-        class="fixed inset-x-0 bottom-0 z-40 grid grid-cols-7 border-t border-white/[0.06] bg-slate-950/85 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl md:hidden"
+        class="fixed inset-x-0 bottom-0 z-40 grid grid-cols-8 border-t border-white/[0.06] bg-slate-950/85 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl md:hidden"
       >
         <button
           v-for="t in TABS"
@@ -545,6 +559,10 @@ onUnmounted(() => {
           <span
             v-if="t.key === 'sources' && unhealthySources > 0"
             class="absolute right-1/4 top-1.5 size-1.5 rounded-full bg-rose-500"
+          />
+          <span
+            v-if="t.key === 'local' && webPlayer.playing"
+            class="absolute right-1/4 top-1.5 size-1.5 rounded-full bg-emerald-400"
           />
         </button>
       </nav>

@@ -647,6 +647,29 @@ export async function buildApp(
     return { ok: true, player: session.getSnapshot() };
   });
 
+  async function sendSpectrum(reply: import('fastify').FastifyReply, deviceId: string, audioId: string) {
+    const rec = streamProxy.findByAudio(deviceId, audioId);
+    if (!rec) return reply.code(404).send({ error: '当前播放不是 XiaoAgent 推送的音频' });
+    const key = rec.stream
+      ? `${rec.stream.sourceId}:${rec.track.platform}:${rec.track.id}:${rec.stream.quality}`
+      : `local:${rec.localFilePath ?? rec.token}`;
+    try {
+      const res = await spectrumAnalyzer.get(key, () => streamProxy.openForAnalysis(rec));
+      const header = Buffer.alloc(8);
+      header.writeUInt8(1, 0);
+      header.writeUInt8(res.bands, 1);
+      header.writeUInt8(res.fps, 2);
+      header.writeUInt32LE(res.frames, 4);
+      reply
+        .header('Content-Type', 'application/octet-stream')
+        .header('Cache-Control', 'private, max-age=3600')
+        .header('X-Audio-Id', audioId);
+      return reply.send(Buffer.concat([header, Buffer.from(res.data.buffer, res.data.byteOffset, res.data.byteLength)]));
+    } catch (e) {
+      return reply.code(502).send({ error: `频谱分析失败：${(e as Error).message}` });
+    }
+  }
+
   // Winamp-style spectrum: precomputed band energies for the currently playing track.
   // Binary layout: [u8 version=1][u8 bands][u8 fps][u8 reserved][u32le frames][frames*bands u8]
   app.get<{ Params: { deviceId: string }; Querystring: { audioId?: string } }>(
@@ -656,27 +679,13 @@ export async function buildApp(
       if (!session) return reply.code(404).send({ error: '设备不存在' });
       const audioId = req.query.audioId || session.getSnapshot().currentAudioId;
       if (!audioId) return reply.code(404).send({ error: '当前没有播放' });
-      const rec = streamProxy.findByAudio(req.params.deviceId, audioId);
-      if (!rec) return reply.code(404).send({ error: '当前播放不是 XiaoAgent 推送的音频' });
-      const key = rec.stream
-        ? `${rec.stream.sourceId}:${rec.track.platform}:${rec.track.id}:${rec.stream.quality}`
-        : `local:${rec.localFilePath ?? rec.token}`;
-      try {
-        const res = await spectrumAnalyzer.get(key, () => streamProxy.openForAnalysis(rec));
-        const header = Buffer.alloc(8);
-        header.writeUInt8(1, 0);
-        header.writeUInt8(res.bands, 1);
-        header.writeUInt8(res.fps, 2);
-        header.writeUInt32LE(res.frames, 4);
-        reply
-          .header('Content-Type', 'application/octet-stream')
-          .header('Cache-Control', 'private, max-age=3600')
-          .header('X-Audio-Id', audioId);
-        return reply.send(Buffer.concat([header, Buffer.from(res.data.buffer, res.data.byteOffset, res.data.byteLength)]));
-      } catch (e) {
-        return reply.code(502).send({ error: `频谱分析失败：${(e as Error).message}` });
-      }
+      return sendSpectrum(reply, req.params.deviceId, audioId);
     }
+  );
+
+  // Same for the local (browser / Mac app) player: its streams are registered under device 'web'.
+  app.get<{ Params: { audioId: string } }>('/api/web-player/spectrum/:audioId', async (req, reply) =>
+    sendSpectrum(reply, 'web', req.params.audioId)
   );
 
   // ---- Pairing API (ADR-006) — admin-auth guarded like all /api/* ----
@@ -1187,11 +1196,11 @@ export async function buildApp(
           target.kind === 'file'
             ? await streamProxy.createLocalFileToken({ deviceId: WEB_LISTENER, audioId, filePath: target.path, track })
             : streamProxy.createStreamToken({ deviceId: WEB_LISTENER, audioId, track, stream: { url: target.url, quality: '128k', sourceId: 'podcast', headers: {} } });
-        return { url: `/s/${rec.token}`, track };
+        return { url: `/s/${rec.token}`, track, audioId };
       }
       const { track: resolved, stream } = await resolver.resolveWithCrossPlatformFallback(track, [], { qualityPref: ['320k', '128k'] });
       const rec = streamProxy.createStreamToken({ deviceId: WEB_LISTENER, audioId, track: resolved, stream });
-      return { url: `/s/${rec.token}`, track: resolved };
+      return { url: `/s/${rec.token}`, track: resolved, audioId };
     } catch (e) {
       return reply.code(502).send({ error: (e as Error).message });
     }

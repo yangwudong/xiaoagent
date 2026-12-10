@@ -8,11 +8,23 @@ import type { PlayerSnapshot } from '@xiaoagent/shared';
  * so nothing is decoded in the browser and the speaker is not touched.
  */
 const props = defineProps<{
-  deviceId: string;
-  player: PlayerSnapshot;
+  /** Speaker mode: device id + its player snapshot. */
+  deviceId?: string;
+  player?: PlayerSnapshot;
+  /** Local mode (browser / Mac app): stream audio id + live position / playing state. */
+  local?: { audioId: string | null; positionMs: () => number; playing: boolean };
   /** Extra latency compensation in ms (speaker output buffer). */
   offsetMs?: number;
+  /** Number of bands drawn (the 16 analysed bands are interpolated). */
+  displayBands?: number;
 }>();
+
+const currentAudioId = () => (props.local ? props.local.audioId : props.player?.currentAudioId ?? null);
+const isPlaying = () => (props.local ? props.local.playing : props.player?.phase === 'playing');
+const spectrumUrl = (audioId: string) =>
+  props.local
+    ? `/api/web-player/spectrum/${encodeURIComponent(audioId)}`
+    : `/api/devices/${encodeURIComponent(props.deviceId ?? '')}/spectrum?audioId=${encodeURIComponent(audioId)}`;
 
 interface SpectrumData {
   audioId: string;
@@ -46,10 +58,7 @@ async function load(audioId: string | null) {
   // The server needs a moment after TRACK_PUSHED; retry a few times on 404.
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      const res = await fetch(
-        `/api/devices/${encodeURIComponent(props.deviceId)}/spectrum?audioId=${encodeURIComponent(audioId)}`,
-        { credentials: 'same-origin' }
-      );
+      const res = await fetch(spectrumUrl(audioId), { credentials: 'same-origin' });
       if (seq !== loadSeq) return;
       if (res.status === 404 && attempt < 3) {
         await new Promise((r) => setTimeout(r, 1500));
@@ -64,10 +73,11 @@ async function load(audioId: string | null) {
       const fps = dv.getUint8(2);
       const frames = dv.getUint32(4, true);
       spectrum = { audioId, bands, fps, frames, data: buf.subarray(8, 8 + frames * bands) };
-      if (bars.length !== bands) {
-        bars = new Float32Array(bands);
-        peaks = new Float32Array(bands);
-        peakHold = new Float32Array(bands);
+      const shown = props.displayBands ?? bands;
+      if (bars.length !== shown) {
+        bars = new Float32Array(shown);
+        peaks = new Float32Array(shown);
+        peakHold = new Float32Array(shown);
       }
       status.value = 'ready';
       return;
@@ -79,7 +89,8 @@ async function load(audioId: string | null) {
 }
 
 function positionMs(now: number): number {
-  const p = props.player;
+  if (props.local) return props.local.positionMs();
+  const p = props.player!;
   const base = p.positionMs || 0;
   if (p.phase !== 'playing' || !p.positionUpdatedAt) return base;
   const pos = base + Math.max(0, now - p.positionUpdatedAt);
@@ -96,14 +107,21 @@ function sampleFrame(posMs: number, out: Float32Array) {
   const f0 = Math.max(0, Math.min(frames - 1, Math.floor(t)));
   const f1 = Math.min(frames - 1, f0 + 1);
   const frac = Math.min(1, Math.max(0, t - f0));
-  for (let b = 0; b < bands; b++) {
-    const a = data[f0 * bands + b];
-    const c = data[f1 * bands + b];
-    out[b] = (a + (c - a) * frac) / 255;
+  const n = out.length;
+  for (let i = 0; i < n; i++) {
+    // map display band i onto the analysed bands (linear interpolation when n != bands)
+    const pos = n === bands ? i : (i * (bands - 1)) / Math.max(1, n - 1);
+    const b0 = Math.floor(pos);
+    const b1 = Math.min(bands - 1, b0 + 1);
+    const bf = pos - b0;
+    const at = (f: number, b: number) => data[f * bands + b];
+    const v0 = at(f0, b0) + (at(f0, b1) - at(f0, b0)) * bf;
+    const v1 = at(f1, b0) + (at(f1, b1) - at(f1, b0)) * bf;
+    out[i] = (v0 + (v1 - v0) * frac) / 255;
   }
 }
 
-const target = new Float32Array(64);
+const target = new Float32Array(128);
 
 function draw(ts: number) {
   raf = requestAnimationFrame(draw);
@@ -123,7 +141,7 @@ function draw(ts: number) {
   if (!ctx) return;
 
   const n = bars.length;
-  const playing = props.player.phase === 'playing' && status.value === 'ready';
+  const playing = isPlaying() && status.value === 'ready';
   const tgt = target.subarray(0, n);
   if (playing) sampleFrame(positionMs(Date.now()), tgt);
   else tgt.fill(0);
@@ -175,7 +193,7 @@ function draw(ts: number) {
 }
 
 watch(
-  () => props.player.currentAudioId,
+  currentAudioId,
   (id) => {
     if (id !== spectrum?.audioId) void load(id);
   },
@@ -195,7 +213,7 @@ onUnmounted(() => {
   <div class="relative">
     <canvas ref="canvas" class="block h-full w-full" aria-hidden="true" />
     <span
-      v-if="status === 'loading' && player.phase === 'playing'"
+      v-if="status === 'loading' && isPlaying()"
       class="absolute inset-0 flex items-center justify-center text-[10px] text-slate-500"
     >
       频谱分析中…

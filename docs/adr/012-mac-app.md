@@ -45,3 +45,12 @@
 - 管理功能完全复用网页，网页改了 App 里自动跟着变；App 自己只维护播放器、菜单栏和登录这几块。
 - 网页和 App 之间的消息约定（`playAlbum` / `playTracks` / `appendTracks`）以后改动时，两边要一起改。
 - 没有公证：分发给别人会被 Gatekeeper 拦截。这只是自用，可以接受。
+
+## 修订：本机播放页（2026-12-10）
+- 新增「本机播放」页，排在**第一个**（快捷键 `1`）。打开网页的默认落地页仍是「音箱控制台」。
+- 页面内容：大封面、Winamp 风格的 32 柱频谱、进度条、倍速按钮、±15/30 秒、定时关闭、音量；右侧是选集列表（有声书 / 播客）或播放队列（歌曲），下面还有一块「继续听」。
+- **频谱**：复用服务器的频谱预计算（ADR-003 的 SpectrumAnalyzer），新增接口 `GET /api/web-player/spectrum/:audioId`。浏览器和 Mac App 都按播放位置回放频谱数据，不需要在本地解码音频。
+- **Mac App 里的数据流**：
+  - 原生播放器节流后把状态推给网页（`window.__xaNativeState`）：状态一变就推，最多每秒 4 次；播放中至少每秒推一次。
+  - 网页上的操作通过 `{type:'command', cmd}` 发回原生播放器。支持的命令有 togglePlay / seek / skip / next / prev / rate / volume / sleep / stop / queueIndex / queueRemove。
+  - 停留在本机播放页时，原生底部播放条自动隐藏，避免重复显示。

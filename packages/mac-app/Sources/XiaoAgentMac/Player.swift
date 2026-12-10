@@ -41,6 +41,13 @@ final class Player: ObservableObject {
         }
     }
     @Published private(set) var sleepAt: Date?
+    @Published private(set) var audioId: String?
+    @Published var volume: Float = UserDefaults.standard.object(forKey: "volume") as? Float ?? 1 {
+        didSet {
+            UserDefaults.standard.set(volume, forKey: "volume")
+            avPlayer.volume = volume
+        }
+    }
 
     let avPlayer = AVPlayer()
     private var queue: [[String: Any]] = []
@@ -55,6 +62,7 @@ final class Player: ObservableObject {
 
     private init() {
         avPlayer.automaticallyWaitsToMinimizeStalling = true
+        avPlayer.volume = volume
         timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] t in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -178,6 +186,7 @@ final class Player: ObservableObject {
         avPlayer.replaceCurrentItem(with: nil)
         track = nil
         album = nil
+        audioId = nil
         queue = []
         queueIndex = -1
         position = 0
@@ -201,6 +210,7 @@ final class Player: ObservableObject {
         do {
             let r = try await API.shared.request("POST", "/api/web-player/stream", body: body)
             guard let path = r["url"] as? String, let t = r["track"] as? [String: Any] else { throw APIError(message: "服务器返回格式不对", status: 0) }
+            audioId = r["audioId"] as? String
             let item = AVPlayerItem(url: try API.shared.url(path))
             item.audioTimePitchAlgorithm = .timeDomain // keep voices natural at 1.25–2x
             urlIssuedAt = Date()
@@ -347,6 +357,43 @@ final class Player: ObservableObject {
     }
 
     @Published private(set) var artworkImage: NSImage?
+
+    // MARK: - Page bridge (本机播放 tab mirrors the native player)
+
+    func playQueue(index: Int) async {
+        guard album == nil, queue.indices.contains(index) else { return }
+        queueIndex = index
+        await loadCurrent()
+    }
+
+    func removeFromQueue(index: Int) {
+        guard album == nil, queue.indices.contains(index), index != queueIndex else { return }
+        queue.remove(at: index)
+        if index < queueIndex { queueIndex -= 1 }
+    }
+
+    /// JSON-able state for `window.__xaNativeState` (shape of web/src/webPlayer.ts NativeState).
+    func pageState() -> [String: Any] {
+        var t: Any = NSNull()
+        if let tr = track { t = tr.raw }
+        var al: Any = NSNull()
+        if let a = album { al = ["albumId": a.albumId, "title": a.title, "episodeCount": a.episodeCount, "index": a.index] }
+        return [
+            "track": t,
+            "album": al,
+            "queue": queue,
+            "queueIndex": queueIndex,
+            "playing": isPlaying,
+            "loading": isLoading,
+            "positionMs": Int(position * 1000),
+            "durationMs": Int(duration * 1000),
+            "rate": rate,
+            "volume": volume,
+            "audioId": audioId ?? NSNull(),
+            "sleepAt": sleepAt.map { $0.timeIntervalSince1970 * 1000 } ?? NSNull(),
+            "error": error ?? NSNull(),
+        ]
+    }
 
     var subtitle: String {
         if let a = album { return "\(a.title) · \(a.index + 1)/\(a.episodeCount)" }

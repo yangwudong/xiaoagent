@@ -1,10 +1,19 @@
 import AppKit
+import Combine
 import SwiftUI
 import WebKit
 
 /// Main window: the existing web UI in a WKWebView + a native player bar (ADR-012 §4).
+/// Small UI state shared between the page and native chrome.
+@MainActor
+final class UIState: ObservableObject {
+    static let shared = UIState()
+    @Published var webTab = ""
+}
+
 struct MainView: View {
     @ObservedObject var player = Player.shared
+    @ObservedObject var ui = UIState.shared
     @State private var configured = Settings.isConfigured
     @State private var reloadNonce = 0
 
@@ -13,7 +22,7 @@ struct MainView: View {
             if configured {
                 VStack(spacing: 0) {
                     WebContainer(reloadNonce: reloadNonce)
-                    if player.track != nil {
+                    if player.track != nil && ui.webTab != "local" {
                         Divider()
                         PlayerBar(player: player)
                     }
@@ -65,6 +74,36 @@ struct WebContainer: NSViewRepresentable {
         weak var webView: WKWebView?
         var lastNonce = 0
         private var refreshing = false
+        private var stateSub: AnyCancellable?
+        private var lastPush = Date.distantPast
+
+        override init() {
+            super.init()
+            // Mirror the native player into the page (本机播放 tab): on every change, at most ~4×/s,
+            // plus a 1 s heartbeat while playing so the position keeps moving.
+            let p = Player.shared
+            stateSub = Publishers.MergeMany(
+                p.$track.map { _ in () }.eraseToAnyPublisher(),
+                p.$album.map { _ in () }.eraseToAnyPublisher(),
+                p.$isPlaying.map { _ in () }.eraseToAnyPublisher(),
+                p.$isLoading.map { _ in () }.eraseToAnyPublisher(),
+                p.$rate.map { _ in () }.eraseToAnyPublisher(),
+                p.$volume.map { _ in () }.eraseToAnyPublisher(),
+                p.$sleepAt.map { _ in () }.eraseToAnyPublisher(),
+                p.$error.map { _ in () }.eraseToAnyPublisher(),
+                p.$position.filter { _ in Date().timeIntervalSince(self.lastPush) > 1 }.map { _ in () }.eraseToAnyPublisher()
+            )
+            .throttle(for: .milliseconds(250), scheduler: RunLoop.main, latest: true)
+            .sink { [weak self] in self?.pushState() }
+        }
+
+        @MainActor func pushState() {
+            guard let wv = webView,
+                  let data = try? JSONSerialization.data(withJSONObject: Player.shared.pageState()),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            lastPush = Date()
+            wv.evaluateJavaScript("window.__xaNativeState && window.__xaNativeState(\(json))", completionHandler: nil)
+        }
 
         /// Fresh session cookie from the app token, then load the web UI.
         func load() {
@@ -105,13 +144,38 @@ struct WebContainer: NSViewRepresentable {
                     await p.playTracks(m["tracks"] as? [[String: Any]] ?? [], start: m["start"] as? Int ?? 0)
                 case "appendTracks":
                     await p.appendTracks(m["tracks"] as? [[String: Any]] ?? [])
+                case "command":
+                    await self.handleCommand(m)
+                case "tab":
+                    UIState.shared.webTab = m["tab"] as? String ?? ""
                 default: break
                 }
+                self.pushState()
+            }
+        }
+
+        @MainActor private func handleCommand(_ m: [String: Any]) async {
+            let p = Player.shared
+            let num = { (k: String) -> Double? in (m[k] as? NSNumber)?.doubleValue }
+            switch m["cmd"] as? String {
+            case "togglePlay": p.togglePlay()
+            case "seek": if let ms = num("ms") { p.seek(to: ms / 1000) }
+            case "skip": if let s = num("seconds") { p.skip(s) }
+            case "next": await p.next()
+            case "prev": await p.prev()
+            case "rate": if let r = num("rate") { p.rate = Float(r) }
+            case "volume": if let v = num("volume") { p.volume = Float(max(0, min(1, v))) }
+            case "sleep": p.setSleep(minutes: num("minutes").map { Int($0) })
+            case "stop": await p.stopAndClear()
+            case "queueIndex": if let i = num("index") { await p.playQueue(index: Int(i)) }
+            case "queueRemove": if let i = num("index") { p.removeFromQueue(index: Int(i)) }
+            default: break
             }
         }
 
         // Session expired inside the page (it shows the login form): renew the cookie once.
         func webView(_ wv: WKWebView, didFinish navigation: WKNavigation!) {
+            Task { @MainActor in self.pushState() }
             wv.evaluateJavaScript("document.body.innerText.includes('管理员登录') && !!document.querySelector('input[type=password]')") { [weak self] r, _ in
                 guard let self, (r as? Bool) == true, !self.refreshing else { return }
                 self.refreshing = true
