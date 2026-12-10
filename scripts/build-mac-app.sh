@@ -38,10 +38,10 @@ echo "==> built $APP"
 
 if [ "${1:-}" = "--install" ]; then
   pkill -x XiaoAgentMac 2>/dev/null && sleep 1 || true
-  # ditto merges into an existing bundle; replace it via a fresh copy next to it, then swap
+  # ditto merges into an existing bundle; copy fresh next to it, move the old one to the Trash, swap
   ditto "$APP" "/Applications/XiaoAgent.app.new"
-  if [ -d /Applications/XiaoAgent.app ]; then mv /Applications/XiaoAgent.app "/Applications/.XiaoAgent.app.old.$$"; fi
+  if [ -d /Applications/XiaoAgent.app ]; then mv /Applications/XiaoAgent.app "$HOME/.Trash/XiaoAgent-$(date +%Y%m%d-%H%M%S).app"; fi
   mv "/Applications/XiaoAgent.app.new" /Applications/XiaoAgent.app
-  echo "==> installed /Applications/XiaoAgent.app (previous copy, if any: /Applications/.XiaoAgent.app.old.$$ — move to Trash)"
+  echo "==> installed /Applications/XiaoAgent.app (previous version moved to the Trash)"
   open /Applications/XiaoAgent.app
 fi
