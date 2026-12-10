@@ -683,10 +683,6 @@ export async function buildApp(
     }
   );
 
-  // Same for the local (browser / Mac app) player: its streams are registered under device 'web'.
-  app.get<{ Params: { audioId: string } }>('/api/web-player/spectrum/:audioId', async (req, reply) =>
-    sendSpectrum(reply, 'web', req.params.audioId)
-  );
 
   // ---- Pairing API (ADR-006) — admin-auth guarded like all /api/* ----
 

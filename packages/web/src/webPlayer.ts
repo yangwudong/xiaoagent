@@ -55,7 +55,6 @@ if (typeof window !== 'undefined') {
       playing: s.playing,
       loading: s.loading,
       positionMs: s.positionMs,
-      positionAt: Date.now(),
       durationMs: s.durationMs,
       rate: s.rate,
       volume: s.volume,
@@ -90,17 +89,7 @@ export const webPlayer = reactive({
   sleepAt: null as number | null,
   /** id of the current stream token (spectrum lookup) */
   audioId: null as string | null,
-  /** when positionMs was last measured (smooth spectrum between native updates) */
-  positionAt: 0,
 });
-
-/** Live position estimate for animations (exact for <audio>, interpolated for native updates). */
-export function livePositionMs(): number {
-  if (!isNativeApp() && audio) return Math.round((audio.currentTime || 0) * 1000);
-  if (!webPlayer.playing || !webPlayer.positionAt) return webPlayer.positionMs;
-  const pos = webPlayer.positionMs + (Date.now() - webPlayer.positionAt) * webPlayer.rate;
-  return webPlayer.durationMs > 0 ? Math.min(webPlayer.durationMs, pos) : pos;
-}
 
 let audio: HTMLAudioElement | null = null;
 let saveTimer: ReturnType<typeof setInterval> | null = null;

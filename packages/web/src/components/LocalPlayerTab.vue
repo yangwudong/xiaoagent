@@ -23,7 +23,6 @@ import { api, formatMs } from '../api';
 import {
   closePlayer,
   isNativeApp,
-  livePositionMs,
   next,
   playAlbumInBrowser,
   playQueueIndex,
@@ -40,7 +39,6 @@ import {
 import { AUDIO_CATEGORY_LABELS, formatAgo, rangePct } from '../ui';
 import CoverArt from './ui/CoverArt.vue';
 import PlatformBadge from './ui/PlatformBadge.vue';
-import SpectrumBars from './ui/SpectrumBars.vue';
 
 const emit = defineEmits<{ notify: [msg: string, isError?: boolean]; goto: [tab: string] }>();
 
@@ -127,7 +125,6 @@ const subtitle = computed(() => {
 });
 
 const sleepLeft = computed(() => (webPlayer.sleepAt ? Math.max(1, Math.ceil((webPlayer.sleepAt - Date.now()) / 60_000)) : 0));
-const spectrumSource = computed(() => ({ audioId: webPlayer.audioId, positionMs: livePositionMs, playing: webPlayer.playing }));
 const hasQueue = computed(() => !webPlayer.album && webPlayer.queue.length > 1);
 </script>
 
@@ -155,8 +152,6 @@ const hasQueue = computed(() => !webPlayer.album && webPlayer.queue.length > 1);
             <p v-if="webPlayer.error" class="text-xs text-rose-300">{{ webPlayer.error }}</p>
           </div>
         </div>
-
-        <SpectrumBars :local="spectrumSource" :display-bands="32" class="mx-5 h-28" />
 
         <div class="space-y-1 px-5 pt-4">
           <input
