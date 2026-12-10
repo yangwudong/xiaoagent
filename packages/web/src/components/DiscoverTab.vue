@@ -17,11 +17,11 @@ const props = defineProps<{ devices: DeviceWithPlayer[] }>();
 const emit = defineEmits<{ notify: [msg: string, isError?: boolean]; refresh: [] }>();
 
 const PLATFORMS: Array<{ key: Platform; label: string }> = [
-  { key: 'wy', label: '网易云音乐' },
   { key: 'tx', label: 'QQ音乐' },
+  { key: 'wy', label: '网易云音乐' },
 ];
 
-const platform = ref<Platform>(loadPref<Platform>('discover.platform', 'wy'));
+const platform = ref<Platform>(loadPref<Platform>('discover.platform', 'tx'));
 const mode = ref<'charts' | 'playlists'>(loadPref<'charts' | 'playlists'>('discover.mode', 'charts'));
 const targetDeviceId = ref(loadPref<string>('discover.device', '') || (isNativeApp() ? WEB_TARGET : ''));
 
